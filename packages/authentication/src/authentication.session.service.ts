@@ -85,7 +85,10 @@ export class AuthenticationSessionServiceOptions {
     public readonly issuer: string,
     /** The `aud` claim value(s) to embed in issued JWTs. */
     public readonly audience: string | string[],
-    /** Default session and access-token lifetime when no per-call expiration is provided. */
+    /**
+     * Default session lifetime when no per-call expiration is provided, and the
+     * access-token lifetime too unless {@link accessTokenExpiresIn} is set.
+     */
     public readonly expiresIn: Duration,
     /**
      * Lifetime of session-level refresh tokens. Defaults to 30 days when
@@ -102,6 +105,16 @@ export class AuthenticationSessionServiceOptions {
      * inside it gets the pair too.
      */
     public readonly refreshReuseGrace?: Duration,
+    /**
+     * Lifetime of an access JWT, independent of the session's and the refresh
+     * token's. Defaults to {@link expiresIn}, which is what every access token
+     * lived for before this option existed. Set it shorter than the session (an
+     * hour against a 30-day session, say) so a leaked access token dies long
+     * before the session does; the client renews it through
+     * {@link AuthenticationSessionService.refreshSession}. Revoking the session
+     * still invalidates every access token at once, whatever its `exp`.
+     */
+    public readonly accessTokenExpiresIn?: Duration,
   ) {}
 }
 
@@ -1037,7 +1050,7 @@ export class AuthenticationSessionService {
       subject,
       this.options.issuer,
       session.audience ?? this.options.audience,
-      this.options.expiresIn,
+      this.options.accessTokenExpiresIn ?? this.options.expiresIn,
     );
 
     const refresh = this.mintRefreshToken(session);

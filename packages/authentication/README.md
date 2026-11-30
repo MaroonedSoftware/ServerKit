@@ -265,6 +265,23 @@ const tokens = await sessionService.refreshSession(refreshToken, ['https://api.e
 
 The `guard` runs after the refresh token's `jti` is claimed and the session loaded, and before new tokens are minted. What it throws propagates unchanged and the `jti` stays spent, so a stolen refresh token presented by the wrong client burns it and the legitimate client's next presentation trips family revocation.
 
+#### Access-token lifetime
+
+By default an access token lives as long as `expiresIn`, the same default a session gets, so a leaked access token is good for as long as the session would be. Set `accessTokenExpiresIn`, the sixth argument, to mint access tokens for less, and let the client renew them through `refreshSession`:
+
+```typescript
+new AuthenticationSessionServiceOptions(
+  'https://auth.example.com',
+  'https://api.example.com',
+  Duration.fromObject({ days: 30 }), // expiresIn: session default
+  Duration.fromObject({ days: 30 }), // refreshExpiresIn
+  undefined, // refreshReuseGrace
+  Duration.fromObject({ hours: 1 }), // accessTokenExpiresIn
+);
+```
+
+Sessions and refresh tokens keep their own lifetimes; only the access JWT's `exp` changes, and `AuthenticationToken.expiresIn` reports it. `lookupSessionFromJwt` refuses the token once it is past `exp`, even while its session is alive, and a client that answers that 401 with a refresh gets a fresh access token for the same session.
+
 #### Refresh-token rotation and theft detection
 
 Refresh tokens are single-use JWTs that carry `kind: 'refresh'`, `jti`, `familyId`, and `sessionToken` claims. On `refreshSession`:
