@@ -34,19 +34,24 @@ Node's `crypto`, so Node-only.
 
 ### Direct and envelope encryption (`src/encryption.provider.ts`)
 
-| Export               | Kind          | Shape                                                                        | Notes                                                                     |
-| -------------------- | ------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `ARGON2ID_DEFAULTS`  | constant      | `{ memoryCost: 19_456, timeCost: 2, parallelism: 1, outputLen: 32 }`         | OWASP 2024 Password Storage parameters. **Shared with `authentication`.** |
-| `EncryptionProvider` | class         | `@Injectable() new EncryptionProvider(key: Buffer)`                          | Throws `httpError(400)` when the key is not exactly 32 bytes.             |
-| `.createKey`         | static method | `(secret: string, salt: Buffer = randomBytes(16)) => Promise<{ key, salt }>` | Argon2id KDF. **Persist the salt** or the data is unrecoverable.          |
-| `#encrypt`           | method        | `(plaintext: string) => string`                                              | Master key encrypts directly.                                             |
-| `#decrypt`           | method        | `(encoded: string) => string`                                                | —                                                                         |
-| `#encryptWithNewDek` | method        | `(plaintext: string) => { encryptedValue: string; encryptedDek: string }`    | Fresh random 256-bit DEK per value; the master key wraps the DEK.         |
-| `#decryptWithDek`    | method        | `(encryptedValue: string, encryptedDek: string) => string`                   | —                                                                         |
+| Export               | Kind          | Shape                                                                                    | Notes                                                                                      |
+| -------------------- | ------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `ARGON2ID_DEFAULTS`  | constant      | `{ memoryCost: 19_456, timeCost: 2, parallelism: 1, outputLen: 32 }`                     | OWASP 2024 Password Storage parameters. **Shared with `authentication`.**                  |
+| `EncryptionProvider` | class         | `@Injectable() new EncryptionProvider(key: Buffer \| EncryptionKeyring)`                 | Throws `httpError(400)` when a key is not exactly 32 bytes or the keyring is inconsistent. |
+| `EncryptionKeyring`  | interface     | `{ currentKeyId: string; keys: Readonly<Record<string, Buffer>>; legacyKeyId?: string }` | Keys by ID. New values use `currentKeyId`; untagged values decrypt under `legacyKeyId`.    |
+| `.createKey`         | static method | `(secret: string, salt: Buffer = randomBytes(16)) => Promise<{ key, salt }>`             | Argon2id KDF. **Persist the salt** or the data is unrecoverable.                           |
+| `#encrypt`           | method        | `(plaintext: string) => string`                                                          | Master key encrypts directly.                                                              |
+| `#decrypt`           | method        | `(encoded: string) => string`                                                            | —                                                                                          |
+| `#encryptWithNewDek` | method        | `(plaintext: string) => { encryptedValue: string; encryptedDek: string }`                | Fresh random 256-bit DEK per value; the master key wraps the DEK.                          |
+| `#decryptWithDek`    | method        | `(encryptedValue: string, encryptedDek: string) => string`                               | —                                                                                          |
 
 Ciphertext format is `<iv>:<authTag>:<ciphertext>`, hex-encoded and colon-separated: AES-256-GCM
 with a 96-bit random IV and a 128-bit auth tag. The random IV means identical plaintexts produce
-different ciphertexts on every call.
+different ciphertexts on every call. A provider built with an `EncryptionKeyring` writes
+`<keyId>:<iv>:<authTag>:<ciphertext>` instead, with the key ID bound in as GCM additional
+authenticated data, and reads both forms: a tagged value under the key its ID names, an untagged
+one under `legacyKeyId`. In envelope mode only the DEK carries the ID; the value under the DEK stays
+three segments.
 
 ### KMS (`src/kms/`)
 
@@ -146,7 +151,13 @@ const plaintext = await kms.decryptForId(tenantId, ciphertext, keyId, 'support.l
 - **`InMemoryKmsProvider` loses every key on restart.** It is for tests and local development;
   anything encrypted with it is gone when the process ends.
 - **The ciphertext format `<iv>:<authTag>:<ciphertext>` is a stored data format**, not an internal
-  detail. Changing it makes every existing stored value unreadable.
+  detail. Changing it makes every existing stored value unreadable. The keyed form adds a leading
+  `<keyId>:` and is told apart by its segment count, so both forms stay readable.
+- **A single-key provider cannot read a keyed value**, and a keyring without `legacyKeyId` cannot
+  read an untagged one. Once anything has been written under a keyring, every reader needs the
+  keyring too.
+- **Never drop a key from the ring while a stored value still names it.** That value becomes
+  unreadable. Re-encrypt first.
 - **`createKey` is memory-hard by design** (19 MiB, t=2). It is not something to call per request.
 
 ## Working inside this package
@@ -168,7 +179,8 @@ Tests are in `tests/`, mirroring `src/`.
 Invariants a change must not break:
 
 - **The ciphertext format is a persistence contract.** Any change to the encoding, the IV length,
-  the tag length, or the separator orphans stored data.
+  the tag length, or the separator orphans stored data. Both the three-segment (untagged) and
+  four-segment (keyed) forms must stay readable, and the key ID must stay bound as AAD.
 - `ARGON2ID_DEFAULTS` is shared with `@maroonedsoftware/authentication`'s password hashing.
   Changing the parameters invalidates existing password hashes there, not just keys here.
 - `KmsProvider` must stay an abstract class so it works as an InjectKit token.
