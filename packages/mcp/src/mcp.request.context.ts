@@ -4,6 +4,7 @@ import type { Container } from 'injectkit';
 import type { Logger } from '@maroonedsoftware/logger';
 import type { ClientCapabilities } from '@modelcontextprotocol/sdk/types.js';
 import type { McpAuthInfo } from './mcp.auth.js';
+import type { McpElicit } from './mcp.elicitation.js';
 
 /**
  * The request-scoped values every MCP context carries, whatever it is a view of.
@@ -64,6 +65,19 @@ export interface McpToolContext extends McpContextBase {
   toolName: string;
   /** Abort signal for the invocation (cancellation / timeout), when available. */
   signal?: AbortSignal;
+  /**
+   * Ask the person a question mid call, through their client. Present only when
+   * the question can actually reach them: a stateful session whose client
+   * declared form elicitation in `initialize`. `undefined` in stateless mode and
+   * for a client that did not declare it, so a handler that must ask refuses
+   * when this is missing (see
+   * {@link import('./mcp.elicitation.js').mcpElicitationSupport} to word why).
+   *
+   * Time spent waiting for the answer does not count against
+   * {@link import('./mcp.config.js').McpConfig.requestTimeoutMs}: the timeout
+   * behind {@link McpToolContext.signal} pauses while the person reads.
+   */
+  elicit?: McpElicit;
 }
 
 /**
@@ -103,8 +117,11 @@ export interface McpPromptContext extends McpContextBase {
  * concurrent requests safely.
  */
 export interface McpRequestContext extends McpContextBase {
-  /** Derive the {@link McpToolContext} for a specific tool invocation. */
-  forTool(toolName: string, signal?: AbortSignal): McpToolContext;
+  /**
+   * Derive the {@link McpToolContext} for a specific tool invocation. `elicit` is
+   * supplied by the server factory when the client can be asked.
+   */
+  forTool(toolName: string, signal?: AbortSignal, elicit?: McpElicit): McpToolContext;
   /** Derive the {@link McpResourceContext} for a specific resource read. */
   forResource(uri: string, signal?: AbortSignal): McpResourceContext;
   /** Derive the {@link McpPromptContext} for a specific prompt render. */
@@ -150,7 +167,7 @@ export const createMcpRequestContext = (input: CreateMcpRequestContextInput): Mc
 
   return {
     ...shared,
-    forTool: (toolName, signal) => ({ ...shared, toolName, signal }),
+    forTool: (toolName, signal, elicit) => ({ ...shared, toolName, signal, ...(elicit ? { elicit } : {}) }),
     forResource: (uri, signal) => ({ ...shared, uri, signal }),
     forPrompt: (promptName, signal) => ({ ...shared, promptName, signal }),
   };

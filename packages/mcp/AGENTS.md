@@ -105,7 +105,7 @@ All three context types extend one base, so a new request-scoped value is declar
 | ------------------------------ | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `McpContextBase`               | interface | `{ requestId: string; logger: Logger; auth?: McpAuthInfo; authenticationSession?: AuthenticationSession; container?: Container; clientCapabilities?: ClientCapabilities }` | The shared half of all three contexts. Add new fields **here**. `container` is the request-scoped injectkit container. `clientCapabilities` is set by the session registry in stateful mode only. |
 | `McpRequestContext`            | interface | `McpContextBase & { forTool(name, signal?), forResource(uri, signal?), forPrompt(name, signal?) }`                                                                         | Transport-neutral: no koa or fastify types. The injectkit `Container` is DI, not transport.                                                                                                       |
-| `McpToolContext`               | interface | `McpContextBase & { toolName, signal? }`                                                                                                                                   | What a tool handler receives.                                                                                                                                                                     |
+| `McpToolContext`               | interface | `McpContextBase & { toolName, signal?, elicit?: McpElicit }`                                                                                                               | What a tool handler receives. `elicit` is present only in a stateful session whose client declared form elicitation.                                                                              |
 | `McpResourceContext`           | interface | `McpContextBase & { uri, signal? }`                                                                                                                                        | What a resource handler receives.                                                                                                                                                                 |
 | `McpPromptContext`             | interface | `McpContextBase & { promptName, signal? }`                                                                                                                                 | What a prompt handler receives.                                                                                                                                                                   |
 | `createMcpRequestContext`      | function  | `(input: CreateMcpRequestContextInput) => McpRequestContext`                                                                                                               | Build it from `ctx` in your route.                                                                                                                                                                |
@@ -135,6 +135,16 @@ All three context types extend one base, so a new request-scoped value is declar
 | `McpResourceHandlerMap`             | class     | `@Injectable() extends Map<string, McpResourceHandler>`                                                                        | Keyed by `definition.uri`. **Exact-URI matching only.**                                                                                                                                                                                                      |
 | `McpPromptHandler`                  | interface | `{ readonly definition: Prompt; get(args: Record<string, string>, context: McpPromptContext): Promise<GetPromptResult> }`      | User-picked message templates (slash commands, "+" menu), not model-called.                                                                                                                                                                                  |
 | `McpPromptHandlerMap`               | class     | `@Injectable() extends Map<string, McpPromptHandler>`                                                                          | Keyed by `definition.name`. **Must be registered, even empty.**                                                                                                                                                                                              |
+
+### Elicitation
+
+| Export                               | Kind      | Shape                                                                                       | Notes                                                                                                                |
+| ------------------------------------ | --------- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `McpElicit`                          | type      | `(params: { message; requestedSchema }, options?: { timeoutMs? }) => Promise<ElicitResult>` | Sends `elicitation/create` (form mode) related to the tool call, so it rides that call's SSE stream.                 |
+| `McpElicitFormParams`                | type      | `Pick<ElicitRequestFormParams, 'message' \| 'requestedSchema'>`                             | `mode` is always `'form'`.                                                                                           |
+| `McpElicitOptions`                   | interface | `{ timeoutMs?: number }`                                                                    | —                                                                                                                    |
+| `MCP_DEFAULT_ELICITATION_TIMEOUT_MS` | constant  | `300_000`                                                                                   | How long `elicit` waits for the answer by default.                                                                   |
+| `mcpElicitationSupport`              | function  | `(context: McpContextBase) => McpElicitationSupport`                                        | `'supported'`, `'unsupported'` (no capability, or URL mode only), or `'unknown'` (stateless). For wording a refusal. |
 
 ### MCP UI (MCP Apps)
 
@@ -466,6 +476,13 @@ app.post('/mcp', { config: { body: ['application/json'] }, preHandler: [requireP
   listings. In a stateful session, a client without the extension gets `tools/list` minus app-only
   tools and `_meta.ui`, and `resources/list` minus the `ui://` apps. `tools/call` on an app-only
   tool is not blocked server-side; enforcing visibility is the host's job.
+- **Elicitation needs stateful mode, and pauses the request timeout.** `context.elicit` is set by
+  `McpServerFactory` only when `mcpElicitationSupport(context) === 'supported'`, which stateless mode
+  never is: `KoaMcpTransport` takes the first outbound message as the HTTP response, so a question
+  sent there would replace the tool result. While `elicit` waits, the `requestTimeoutMs` timer behind
+  `context.signal` is paused and resumes with what was left. The answer's `content` is not validated
+  against `requestedSchema`. `dispatchStateful` settles only after the tool call answers, so a
+  request-scoped transaction around it is held for the whole wait.
 - **The session registry rebuilds the context.** To add `clientCapabilities`, it passes your
   context through `createMcpRequestContext`, so only `McpContextBase` fields survive. A hand-built
   `McpRequestContext` with extra members loses them in stateful mode.
@@ -501,6 +518,8 @@ src/
   mcp.request.context.ts    McpContextBase, McpRequestContext, McpToolContext,
                             McpResourceContext, McpPromptContext, mcpContext (ALS),
                             createMcpRequestContext
+  mcp.elicitation.ts        McpElicit, McpElicitFormParams, McpElicitOptions,
+                            MCP_DEFAULT_ELICITATION_TIMEOUT_MS, mcpElicitationSupport
   mcp.authentication.session.ts
                             requireMcpAuthenticationSession, McpAuthenticatedContext
   mcp.require.policy.ts     requireMcpPolicy, RequireMcpPolicyOptions
