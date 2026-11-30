@@ -81,6 +81,13 @@ const makeStoredSession = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
+/**
+ * A stored session that has not expired yet. `updateSession` refuses to write
+ * back a session past its `expiresAt`, so tests that expect an update need one.
+ */
+const makeLiveStoredSession = (overrides: Record<string, unknown> = {}) =>
+  makeStoredSession({ expiresAt: Math.floor(DateTime.utc().plus({ hours: 1 }).toSeconds()), ...overrides });
+
 describe('AuthenticationSessionService', () => {
   let cache: ReturnType<typeof makeCacheProvider>;
   let jwtProvider: ReturnType<typeof makeJwtProvider>;
@@ -154,14 +161,14 @@ describe('AuthenticationSessionService', () => {
     });
 
     it('merges new claims into the existing session claims', async () => {
-      const session = makeStoredSession({ claims: { role: 'user' } });
+      const session = makeLiveStoredSession({ claims: { role: 'user' } });
       cache.get = vi.fn().mockResolvedValueOnce(JSON.stringify(session)).mockResolvedValueOnce(null);
       const updated = await service.updateSession('session-token', 'user-1', undefined, { plan: 'pro' });
       expect(updated.claims).toMatchObject({ role: 'user', plan: 'pro' });
     });
 
     it('adds a new factor when methodId is not already in the session', async () => {
-      const session = makeStoredSession();
+      const session = makeLiveStoredSession();
       cache.get = vi.fn().mockResolvedValueOnce(JSON.stringify(session)).mockResolvedValueOnce(null);
       const newFactor = makeFactor({ methodId: 'totp-1', method: 'authenticator', kind: 'possession' });
       const updated = await service.updateSession('session-token', 'user-1', undefined, undefined, newFactor);
@@ -169,7 +176,7 @@ describe('AuthenticationSessionService', () => {
     });
 
     it('updates authenticatedAt for an existing factor by methodId', async () => {
-      const session = makeStoredSession();
+      const session = makeLiveStoredSession();
       cache.get = vi.fn().mockResolvedValueOnce(JSON.stringify(session)).mockResolvedValueOnce(null);
       const updatedFactor = makeFactor({ methodId: 'pw-1', authenticatedAt: DateTime.fromSeconds(1700001000) });
       const updated = await service.updateSession('session-token', 'user-1', undefined, undefined, updatedFactor);
@@ -178,7 +185,7 @@ describe('AuthenticationSessionService', () => {
     });
 
     it('calls cache.update with the serialised session', async () => {
-      const session = makeStoredSession();
+      const session = makeLiveStoredSession();
       cache.get = vi.fn().mockResolvedValueOnce(JSON.stringify(session)).mockResolvedValueOnce(null);
       await service.updateSession('session-token', 'user-1');
       expect(cache.update).toHaveBeenCalledWith('auth_session_session-token', expect.any(String), expect.any(Duration));
@@ -200,7 +207,7 @@ describe('AuthenticationSessionService', () => {
     });
 
     it('updates the existing session when the token resolves to a session', async () => {
-      const session = makeStoredSession();
+      const session = makeLiveStoredSession();
       cache.get = vi.fn().mockResolvedValueOnce(JSON.stringify(session)).mockResolvedValueOnce(JSON.stringify(session)).mockResolvedValueOnce(null);
       await service.createOrUpdateSession('session-token', 'user-1', {}, makeFactor());
       expect(cache.update).toHaveBeenCalled();

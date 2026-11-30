@@ -284,6 +284,10 @@ Sessions and refresh tokens keep their own lifetimes; only the access JWT's `exp
 
 A holder that is handed only an access token and never refreshes, such as a time-boxed guest pass, can be given a longer one per call: `issueTokenForSession(sessionToken, Duration.fromObject({ hours: 6 }))`. That lifetime applies to that one token; a later `refreshSession` goes back to the configured one.
 
+#### A session's expiry is fixed
+
+A session ends at the `expiresAt` it was created with. `rotateSession` and `updateSession` carry it forward, so re-verifying a factor (a step-up) cannot keep a session alive: rotated 29 days into a 30-day session, it still ends a day later. The cache entry is rewritten with the time that is left as its TTL, and a session already past its expiry is refused with a 401. Pass `expiration` to either method to move `expiresAt` to `now + expiration` deliberately.
+
 #### Refresh-token rotation and theft detection
 
 Refresh tokens are single-use JWTs that carry `kind: 'refresh'`, `jti`, `familyId`, and `sessionToken` claims. On `refreshSession`:
@@ -1632,19 +1636,19 @@ Abstract base class. Implement `verify(username: string, password: string): Prom
 
 ### `AuthenticationSessionService`
 
-| Method                                                                     | Returns                                                | Description                                                                                                   |
-| -------------------------------------------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
-| `createSession(subject, claims, factors, expiration?, device?, audience?)` | `Promise<AuthenticationSession>`                       | Create and cache a new session; `audience` binds its tokens to one resource                                   |
-| `updateSession(token, subject, expiration?, claims?, factor?)`             | `Promise<AuthenticationSession>`                       | Merge claims/factors and reset `expiresAt` to `now + expiration` (absolute, not additive)                     |
-| `createOrUpdateSession(token?, subject, claims, factor, expiration?)`      | `Promise<AuthenticationSession>`                       | Create or update depending on whether the token resolves                                                      |
-| `lookupSessionFromJwt(jwt, ignoreExpiration?, expectedAudience?)`          | `Promise<{ session, jwtPayload }>`                     | Validate an access JWT for the expected audience and retrieve its session                                     |
-| `getSession(token)`                                                        | `Promise<AuthenticationSession \| undefined>`          | Retrieve a session by token                                                                                   |
-| `getSessionsForSubject(subject)`                                           | `Promise<AuthenticationSession[]>`                     | Get all active sessions for a subject                                                                         |
-| `revokeAllForSubject(subject, reason?)`                                    | `Promise<number>`                                      | Revoke every active session for a subject; returns how many were revoked                                      |
-| `issueTokenForSession(sessionToken, accessTokenExpiresIn?)`                | `Promise<AuthenticationToken>`                         | Issue an access token AND a single-use refresh token; the lifetime overrides the access token's for this call |
-| `refreshSession(refreshToken, expectedAudience?, guard?)`                  | `Promise<AuthenticationToken>`                         | Rotate the refresh token's `jti`; revokes the family on replay; `guard` can refuse                            |
-| `rotateSession(token, claimOverrides?, expiration?)`                       | `Promise<{ session, accessToken, refreshToken, ... }>` | Mint a new session for a privilege change (e.g. MFA step-up)                                                  |
-| `deleteSession(token, reason?)`                                            | `Promise<void>`                                        | Revoke a session                                                                                              |
+| Method                                                                     | Returns                                                | Description                                                                                                                     |
+| -------------------------------------------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `createSession(subject, claims, factors, expiration?, device?, audience?)` | `Promise<AuthenticationSession>`                       | Create and cache a new session; `audience` binds its tokens to one resource                                                     |
+| `updateSession(token, subject, expiration?, claims?, factor?)`             | `Promise<AuthenticationSession>`                       | Merge claims/factors; keeps `expiresAt` unless `expiration` is passed, which moves it to `now + expiration`                     |
+| `createOrUpdateSession(token?, subject, claims, factor, expiration?)`      | `Promise<AuthenticationSession>`                       | Create or update depending on whether the token resolves                                                                        |
+| `lookupSessionFromJwt(jwt, ignoreExpiration?, expectedAudience?)`          | `Promise<{ session, jwtPayload }>`                     | Validate an access JWT for the expected audience and retrieve its session                                                       |
+| `getSession(token)`                                                        | `Promise<AuthenticationSession \| undefined>`          | Retrieve a session by token                                                                                                     |
+| `getSessionsForSubject(subject)`                                           | `Promise<AuthenticationSession[]>`                     | Get all active sessions for a subject                                                                                           |
+| `revokeAllForSubject(subject, reason?)`                                    | `Promise<number>`                                      | Revoke every active session for a subject; returns how many were revoked                                                        |
+| `issueTokenForSession(sessionToken, accessTokenExpiresIn?)`                | `Promise<AuthenticationToken>`                         | Issue an access token AND a single-use refresh token; the lifetime overrides the access token's for this call                   |
+| `refreshSession(refreshToken, expectedAudience?, guard?)`                  | `Promise<AuthenticationToken>`                         | Rotate the refresh token's `jti`; revokes the family on replay; `guard` can refuse                                              |
+| `rotateSession(token, claimOverrides?, expiration?)`                       | `Promise<{ session, accessToken, refreshToken, ... }>` | Mint a new session for a privilege change (e.g. MFA step-up); keeps the old session's `expiresAt` unless `expiration` is passed |
+| `deleteSession(token, reason?)`                                            | `Promise<void>`                                        | Revoke a session                                                                                                                |
 
 `getSessionsForSubject` and `revokeAllForSubject` find a subject's sessions through a per-subject index: a cache set (`auth_subject_sessions_{subject}`) with one member per session token. Every write to it is a single atomic `setAdd` or `setRemove`, so concurrent sign-ins, rotations and sign-outs for one subject cannot drop each other's sessions from it. Its expiry only ever grows, so it outlives the longest-lived session it holds. Entries whose session has already gone are skipped and pruned on read.
 

@@ -290,6 +290,21 @@ export class AuthenticationSessionService {
   }
 
   /**
+   * How long `session` has left before its `expiresAt`, as the cache TTL to
+   * write it with. Throws 401 when that is nothing: an expired session must not
+   * be written back, which a TTL of zero or less would do or fail on.
+   */
+  private remainingLifetime(session: AuthenticationSession, now: DateTime): Duration {
+    const remaining = session.expiresAt.diff(now);
+    if (remaining.toMillis() <= 0) {
+      throw unauthorizedError('Bearer error="invalid_token"').withInternalDetails({
+        message: `session ${session.sessionToken} expired at ${session.expiresAt.toISO()}`,
+      });
+    }
+    return remaining;
+  }
+
+  /**
    * Undo a rotation that failed before it took effect: free the old session's
    * successor slot, drop the half-written replacement, and put the old session
    * back. Best effort, since it runs while another error is already propagating;
@@ -429,10 +444,12 @@ export class AuthenticationSessionService {
   }
 
   /**
-   * Update an existing session's claims and/or factors and reset its expiry.
+   * Update an existing session's claims and/or factors.
    *
-   * `expiresAt` is rewritten to `now + expiration` (absolute, not additive) so that
-   * repeated calls cannot stretch a session beyond the configured lifetime.
+   * The session keeps the absolute `expiresAt` it was created with, so
+   * re-verifying a factor (a step-up) cannot extend a session: called 29 days
+   * into a 30-day session, it still ends a day later. Pass `expiration` to
+   * move `expiresAt` to `now + expiration` deliberately.
    *
    * Claims are deep-merged into the existing session claims (arrays are de-duplicated).
    * For factors, an existing entry with the same `methodId` has its `authenticatedAt`
@@ -444,12 +461,12 @@ export class AuthenticationSessionService {
    *
    * @param sessionToken - The opaque session token from {@link AuthenticationSession.sessionToken}.
    * @param subject      - Must match the session's recorded subject; throws 401 otherwise.
-   * @param expiration   - Lifetime applied from "now" as the session's new `expiresAt`; defaults
-   *   to {@link AuthenticationSessionServiceOptions.expiresIn}.
+   * @param expiration   - When given, the session's new `expiresAt` is `now + expiration`.
+   *   Omitted, the session keeps its current `expiresAt`.
    * @param claims       - Additional claims to deep-merge into the session.
    * @param factor       - Factor to upsert into the session's factor list.
    * @returns The updated {@link AuthenticationSession}.
-   * @throws 401 when the session does not exist or the subject does not match.
+   * @throws 401 when the session does not exist, has expired, or the subject does not match.
    */
   async updateSession(
     sessionToken: string,
@@ -493,13 +510,15 @@ export class AuthenticationSessionService {
       }
     }
 
-    expiration ??= this.options.expiresIn;
+    const now = DateTime.utc();
+    if (expiration) {
+      session.expiresAt = now.plus(expiration);
+    }
+    const remaining = this.remainingLifetime(session, now);
+    session.lastAccessedAt = now;
 
-    session.expiresAt = DateTime.utc().plus(expiration);
-    session.lastAccessedAt = DateTime.utc();
-
-    await this.cache.update(this.getSessionKey(sessionToken), this.serializeSession(session), expiration);
-    await this.ensureSubjectSession(session.subject, sessionToken, expiration);
+    await this.cache.update(this.getSessionKey(sessionToken), this.serializeSession(session), remaining);
+    await this.ensureSubjectSession(session.subject, sessionToken, remaining);
 
     // `privilege`, not `session`: claims and factors are what a route's policy
     // reads, so changing them changes what the session may do.
@@ -523,7 +542,8 @@ export class AuthenticationSessionService {
    * @param subject      - Subject identifier for the session.
    * @param claims       - Claims to set or merge.
    * @param factor       - Factor to record on the session.
-   * @param expiration   - Session lifetime override.
+   * @param expiration   - Lifetime of a created session. For an existing one, moves its
+   *   `expiresAt` to `now + expiration`; omitted, it keeps the expiry it has.
    * @returns The created or updated {@link AuthenticationSession}.
    */
   async createOrUpdateSession(
@@ -770,11 +790,15 @@ export class AuthenticationSessionService {
    * be reused at the higher privilege.
    *
    * @param sessionToken    - The opaque session token to rotate.
+   * The rotated session keeps the old one's absolute `expiresAt`, so a step-up
+   * cannot extend a session: rotated 29 days into a 30-day session, it still
+   * ends a day later.
+   *
    * @param claimOverrides  - Claims to deep-merge into the rotated session.
-   * @param expiration      - Lifetime for the rotated session; defaults to
-   *   {@link AuthenticationSessionServiceOptions.expiresIn}.
+   * @param expiration      - When given, the rotated session expires at
+   *   `now + expiration` instead. Omitted, it keeps the old session's `expiresAt`.
    * @returns The new session and a fresh access/refresh token pair bound to it.
-   * @throws 401 when the source session does not exist, another rotation of it
+   * @throws 401 when the source session does not exist or has expired, another rotation of it
    *   already succeeded (concurrent rotations of one session succeed once), or
    *   its family was revoked for theft while the rotation ran.
    */
@@ -800,7 +824,7 @@ export class AuthenticationSessionService {
 
     const newSessionToken = crypto.randomUUID();
     const now = DateTime.utc();
-    expiration ??= this.options.expiresIn;
+    const expiresAt = expiration ? now.plus(expiration) : oldSession.expiresAt;
     const familyId = oldSession.familyId ?? crypto.randomUUID();
     const rotatedDevice = normaliseSessionDevice(device) ?? oldSession.device;
 
@@ -808,7 +832,7 @@ export class AuthenticationSessionService {
       sessionToken: newSessionToken,
       subject: oldSession.subject,
       issuedAt: now,
-      expiresAt: now.plus(expiration),
+      expiresAt,
       lastAccessedAt: now,
       factors: oldSession.factors,
       claims: deepmerge(oldSession.claims, claimOverrides) as Record<string, unknown>,
@@ -820,6 +844,10 @@ export class AuthenticationSessionService {
       // A rotation must not widen where the session's tokens are accepted.
       ...(oldSession.audience === undefined ? {} : { audience: oldSession.audience }),
     };
+
+    // An old session past its expiry is gone, not rotatable. Nothing has been
+    // written yet, so there is nothing to put back.
+    const remaining = this.remainingLifetime(newSession, now);
 
     // Claim the old session's successor slot before writing anything. Theft
     // revocation follows it from a replayed token for the old session to this
@@ -845,8 +873,8 @@ export class AuthenticationSessionService {
     // transient error does not sign the user out or block the next rotation.
     let revokedDuringRotation = false;
     try {
-      await this.cache.set(this.getSessionKey(newSessionToken), this.serializeSession(newSession), expiration);
-      await this.ensureSubjectSession(oldSession.subject, newSessionToken, expiration);
+      await this.cache.set(this.getSessionKey(newSessionToken), this.serializeSession(newSession), remaining);
+      await this.ensureSubjectSession(oldSession.subject, newSessionToken, remaining);
 
       // A theft revocation of this family may be running concurrently. It writes
       // its marker and then walks the chain; this rotation linked and wrote its
