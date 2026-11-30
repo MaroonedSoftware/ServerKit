@@ -4,6 +4,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import {
   CallToolRequestSchema,
+  ElicitResultSchema,
   GetPromptRequestSchema,
   ListPromptsRequestSchema,
   ListResourcesRequestSchema,
@@ -28,7 +29,8 @@ import { unknownMcpToolMessage } from './mcp.closest.names.js';
 import { McpToolHandlerMap } from './mcp.tool.handler.js';
 import { McpResourceHandlerMap } from './mcp.resource.handler.js';
 import { McpPromptHandlerMap } from './mcp.prompt.handler.js';
-import { mcpContext } from './mcp.request.context.js';
+import { mcpContext, type McpRequestContext } from './mcp.request.context.js';
+import { MCP_DEFAULT_ELICITATION_TIMEOUT_MS, mcpElicitationSupport, type McpElicit } from './mcp.elicitation.js';
 import { getMcpUiToolMeta, isMcpUiAppOnlyTool, mcpUiSupport, MCP_UI_EXTENSION, MCP_UI_MIME_TYPE } from './mcp.ui.js';
 
 /** Per-request extras the SDK passes to a `Server` request handler. */
@@ -115,6 +117,58 @@ export class McpServerFactory {
     return AbortSignal.any([extra.signal, AbortSignal.timeout(this.config.requestTimeoutMs ?? MCP_DEFAULT_REQUEST_TIMEOUT_MS)]);
   }
 
+  /**
+   * What one tool call gets beside its arguments: the abort signal of
+   * {@link requestSignal}, whose timeout pauses while an elicitation waits on the
+   * person, and `elicit` when the client can be asked.
+   *
+   * The question goes out through `extra.sendRequest`, which relates it to the
+   * `tools/call` being answered, so a Streamable-HTTP session carries it on that
+   * call's own response stream rather than on a standalone GET stream the client
+   * may never have opened.
+   */
+  private toolInvocation(context: McpRequestContext, extra: McpHandlerExtra): { signal: AbortSignal; elicit?: McpElicit; done: () => void } {
+    const timeoutMs = this.config.requestTimeoutMs ?? MCP_DEFAULT_REQUEST_TIMEOUT_MS;
+    const timeout = new AbortController();
+    let remaining = timeoutMs;
+    let startedAt = Date.now();
+    let waiting = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      timer = setTimeout(() => timeout.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), Math.max(0, remaining));
+      timer.unref?.();
+    };
+    arm();
+
+    const pause = () => {
+      if (waiting++ > 0) return;
+      clearTimeout(timer);
+      remaining -= Date.now() - startedAt;
+    };
+    const resume = () => {
+      if (--waiting > 0 || timeout.signal.aborted) return;
+      startedAt = Date.now();
+      arm();
+    };
+
+    const elicit: McpElicit | undefined =
+      mcpElicitationSupport(context) === 'supported'
+        ? async (params, options = {}) => {
+            pause();
+            try {
+              return await extra.sendRequest({ method: 'elicitation/create', params: { mode: 'form', ...params } }, ElicitResultSchema, {
+                timeout: options.timeoutMs ?? MCP_DEFAULT_ELICITATION_TIMEOUT_MS,
+                signal: extra.signal,
+              });
+            } finally {
+              resume();
+            }
+          }
+        : undefined;
+
+    return { signal: AbortSignal.any([extra.signal, timeout.signal]), elicit, done: () => clearTimeout(timer) };
+  }
+
   private readonly onListTools = async (): Promise<ListToolsResult> => (this.hidesUi() ? this.toolListWithoutUi : this.toolList);
 
   private readonly onListResources = async (): Promise<ListResourcesResult> => (this.hidesUi() ? this.resourceListWithoutUi : this.resourceList);
@@ -135,7 +189,12 @@ export class McpServerFactory {
       return { isError: true, content: [{ type: 'text', text: unknownMcpToolMessage(name, listed) }] };
     }
 
-    return handler.handle(request.params.arguments ?? {}, context.forTool(name, this.requestSignal(extra)));
+    const invocation = this.toolInvocation(context, extra);
+    try {
+      return await handler.handle(request.params.arguments ?? {}, context.forTool(name, invocation.signal, invocation.elicit));
+    } finally {
+      invocation.done();
+    }
   };
 
   private readonly onReadResource = async (request: ReadResourceRequest, extra: McpHandlerExtra): Promise<ReadResourceResult> => {

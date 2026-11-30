@@ -16,35 +16,36 @@ pnpm add @maroonedsoftware/mcp @modelcontextprotocol/sdk
 
 ## Exports
 
-| Symbol                                            | Purpose                                                                                                                                                                                                             |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `McpConfig`                                       | Abstract `@Injectable()` token; carries `serverName`, `version`, optional `icons`, `websiteUrl`, `instructions`, `sessionMode`, `bearerToken`, `allowUnauthenticated`, `subject`, `requestTimeoutMs`. Consumer registers a concrete value. |
-| `McpAuthenticationHandler`                        | `AuthenticationHandler` resolving the shared token into an `AuthenticationSession`. Register under the `bearer` scheme — the supported way to authenticate MCP.                                                     |
-| `MCP_DEFAULT_SUBJECT`                             | `'mcp'` — the `session.subject` assigned when `McpConfig.subject` is unset.                                                                                                                                         |
-| `compareMcpToken(provided, expected)`             | Constant-time token comparison with a length guard. A blank side is `false`.                                                                                                                                        |
-| `McpDispatcher`                                   | Entry point. `dispatch(message, context, options?)` for stateless mode; `dispatchStateful(exchange, context, options?)` for stateful. Selects the mode from `McpConfig.sessionMode`.                                |
-| `McpInstructions` / `McpDispatchOptions`          | Per-dispatch `instructions` override: fixed text or a function of the caller, resolved for `initialize` only.                                                                                                       |
-| `McpServerFactory`                                | Builds SDK `Server` instances wired to the handler maps — memoizes the `tools/list` payload and uses stable, ALS-backed request handlers.                                                                           |
-| `McpToolHandler` / `McpToolHandlerMap`            | One-method tool handler interface (`handle(args, context)`) + its `Map<toolName, handler>` DI token.                                                                                                                |
-| `ExplainedToolHandler` / `explainToolErrors(map)` | Wraps a tool (or every tool in a map) so a thrown `HttpError` becomes an `isError` result the model can act on, instead of a JSON-RPC error.                                                                        |
-| `CappedToolHandler` / `capToolResults(map, { maxChars })` | Wraps a tool (or every tool in a map) so a result whose text runs past `maxChars` is cut and ends with a hint telling the model to ask for less. |
-| `closestMcpNames(wanted, names)`                  | The registered names nearest a guessed tool name. A call to an unregistered tool answers with them as an `isError` result instead of a JSON-RPC error.                                                            |
-| `McpHelpToolHandler`                              | Opt-in `help` tool: an overview plus every other tool's description, for clients that ignore `instructions` and for text that must be current per call.                                                             |
-| `McpResourceHandler` / `McpResourceHandlerMap`    | Resource handler interface (`read(uri, context)`) + its `Map<uri, handler>` DI token.                                                                                                                               |
-| `McpUiResource`                                   | Base class for an MCP Apps `ui://` resource: subclass it, return the app HTML from `html(context)`, and it is served with the MCP Apps MIME type and `_meta.ui`.                                                    |
-| `withMcpUi(tool, ui)`                             | Returns a tool definition with `_meta.ui` (`resourceUri`, `visibility`) merged in.                                                                                                                                  |
-| `mcpUiSupport(context)` / `getMcpUiCapability`    | Whether this request's client renders MCP Apps (`'supported'`, `'unsupported'`, or `'unknown'` in stateless mode), and the capability it advertised.                                                                |
-| `MCP_UI_EXTENSION` / `MCP_UI_MIME_TYPE`           | `'io.modelcontextprotocol/ui'` and `'text/html;profile=mcp-app'`.                                                                                                                                                   |
-| `McpPromptHandler` / `McpPromptHandlerMap`        | Prompt handler interface (`get(args, context)`) + its `Map<name, handler>` DI token. Register the map even when empty.                                                                                              |
-| `McpSessionRegistry`                              | Stateful-mode registry: one SDK `Server` + `StreamableHTTPServerTransport` per `Mcp-Session-Id`, reused across the session.                                                                                         |
-| `KoaMcpTransport`                                 | Minimal single-exchange `Transport` for stateless mode (one JSON-RPC message in, one response out).                                                                                                                 |
-| `McpRequestContext` / `createMcpRequestContext`   | Request-scoped context threaded to handlers (request id, logger, auth info, authentication session, request-scoped container), plus the factory that builds one from your `ctx`.                                    |
-| `verifyMcpBearer(input)`                          | Pure bearer-token verifier. Returns `McpAuthInfo` or throws `McpError`. **Scaffold-grade** — swap for OAuth resource-server JWT validation.                                                                         |
-| `isBlankBearerToken(bearerToken)`                 | Distinguishes an unset shared token from one configured as a blank string. Both fail closed; only the second is a misconfiguration.                                                                                 |
-| `assertMcpAuth(container, getHeader)`             | Gates a request on `MCP_AUTH_POLICY` and returns the identity it resolved, for `context.auth`. Throws 401 on denial.                                                                                                |
-| `McpAuthPolicy`                                   | `@maroonedsoftware/policies` form of `verifyMcpBearer` (registered under `MCP_AUTH_POLICY`). Slots into koa's `requireSignature`.                                                                                   |
-| `requireMcpAuthenticationSession(context)`        | Narrows a handler context to an authenticated `AuthenticationSession`, or throws 401. Use it before evaluating a policy in a tool.                                                                                  |
-| `McpError` / `IsMcpError`                         | `ServerkitError` subclass for non-HTTP domain failures, plus its type guard.                                                                                                                                        |
+| Symbol                                                    | Purpose                                                                                                                                                                                                                                                            |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `McpConfig`                                               | Abstract `@Injectable()` token; carries `serverName`, `version`, optional `icons`, `websiteUrl`, `instructions`, `sessionMode`, `bearerToken`, `allowUnauthenticated`, `subject`, `requestTimeoutMs`, `sessionIdleTimeoutMs`. Consumer registers a concrete value. |
+| `McpAuthenticationHandler`                                | `AuthenticationHandler` resolving the shared token into an `AuthenticationSession`. Register under the `bearer` scheme — the supported way to authenticate MCP.                                                                                                    |
+| `MCP_DEFAULT_SUBJECT`                                     | `'mcp'` — the `session.subject` assigned when `McpConfig.subject` is unset.                                                                                                                                                                                        |
+| `compareMcpToken(provided, expected)`                     | Constant-time token comparison with a length guard. A blank side is `false`.                                                                                                                                                                                       |
+| `McpDispatcher`                                           | Entry point. `dispatch(message, context, options?)` for stateless mode; `dispatchStateful(exchange, context, options?)` for stateful. Selects the mode from `McpConfig.sessionMode`.                                                                               |
+| `McpInstructions` / `McpDispatchOptions`                  | Per-dispatch `instructions` override: fixed text or a function of the caller, resolved for `initialize` only.                                                                                                                                                      |
+| `McpServerFactory`                                        | Builds SDK `Server` instances wired to the handler maps — memoizes the `tools/list` payload and uses stable, ALS-backed request handlers.                                                                                                                          |
+| `McpToolHandler` / `McpToolHandlerMap`                    | One-method tool handler interface (`handle(args, context)`) + its `Map<toolName, handler>` DI token.                                                                                                                                                               |
+| `ExplainedToolHandler` / `explainToolErrors(map)`         | Wraps a tool (or every tool in a map) so a thrown `HttpError` becomes an `isError` result the model can act on, instead of a JSON-RPC error.                                                                                                                       |
+| `CappedToolHandler` / `capToolResults(map, { maxChars })` | Wraps a tool (or every tool in a map) so a result whose text runs past `maxChars` is cut and ends with a hint telling the model to ask for less.                                                                                                                   |
+| `closestMcpNames(wanted, names)`                          | The registered names nearest a guessed tool name. A call to an unregistered tool answers with them as an `isError` result instead of a JSON-RPC error.                                                                                                             |
+| `McpHelpToolHandler`                                      | Opt-in `help` tool: an overview plus every other tool's description, for clients that ignore `instructions` and for text that must be current per call.                                                                                                            |
+| `McpResourceHandler` / `McpResourceHandlerMap`            | Resource handler interface (`read(uri, context)`) + its `Map<uri, handler>` DI token.                                                                                                                                                                              |
+| `McpUiResource`                                           | Base class for an MCP Apps `ui://` resource: subclass it, return the app HTML from `html(context)`, and it is served with the MCP Apps MIME type and `_meta.ui`.                                                                                                   |
+| `withMcpUi(tool, ui)`                                     | Returns a tool definition with `_meta.ui` (`resourceUri`, `visibility`) merged in.                                                                                                                                                                                 |
+| `mcpUiSupport(context)` / `getMcpUiCapability`            | Whether this request's client renders MCP Apps (`'supported'`, `'unsupported'`, or `'unknown'` in stateless mode), and the capability it advertised.                                                                                                               |
+| `context.elicit` / `mcpElicitationSupport(context)`       | Ask the person a question mid tool call (MCP form elicitation), present only in a stateful session whose client declared it; and whether this request's client can be asked (`'supported'`, `'unsupported'`, or `'unknown'` in stateless mode).                    |
+| `MCP_UI_EXTENSION` / `MCP_UI_MIME_TYPE`                   | `'io.modelcontextprotocol/ui'` and `'text/html;profile=mcp-app'`.                                                                                                                                                                                                  |
+| `McpPromptHandler` / `McpPromptHandlerMap`                | Prompt handler interface (`get(args, context)`) + its `Map<name, handler>` DI token. Register the map even when empty.                                                                                                                                             |
+| `McpSessionRegistry`                                      | Stateful-mode registry: one SDK `Server` + `StreamableHTTPServerTransport` per `Mcp-Session-Id`, reused across the session.                                                                                                                                        |
+| `KoaMcpTransport`                                         | Minimal single-exchange `Transport` for stateless mode (one JSON-RPC message in, one response out).                                                                                                                                                                |
+| `McpRequestContext` / `createMcpRequestContext`           | Request-scoped context threaded to handlers (request id, logger, auth info, authentication session, request-scoped container), plus the factory that builds one from your `ctx`.                                                                                   |
+| `verifyMcpBearer(input)`                                  | Pure bearer-token verifier. Returns `McpAuthInfo` or throws `McpError`. **Scaffold-grade** — swap for OAuth resource-server JWT validation.                                                                                                                        |
+| `isBlankBearerToken(bearerToken)`                         | Distinguishes an unset shared token from one configured as a blank string. Both fail closed; only the second is a misconfiguration.                                                                                                                                |
+| `assertMcpAuth(container, getHeader)`                     | Gates a request on `MCP_AUTH_POLICY` and returns the identity it resolved, for `context.auth`. Throws 401 on denial.                                                                                                                                               |
+| `McpAuthPolicy`                                           | `@maroonedsoftware/policies` form of `verifyMcpBearer` (registered under `MCP_AUTH_POLICY`). Slots into koa's `requireSignature`.                                                                                                                                  |
+| `requireMcpAuthenticationSession(context)`                | Narrows a handler context to an authenticated `AuthenticationSession`, or throws 401. Use it before evaluating a policy in a tool.                                                                                                                                 |
+| `McpError` / `IsMcpError`                                 | `ServerkitError` subclass for non-HTTP domain failures, plus its type guard.                                                                                                                                                                                       |
 
 ## Configuration
 
@@ -71,6 +72,7 @@ registry.register(McpConfig).useValue(mcpConfig);
     "bearerToken": "${env:MCP_BEARER_TOKEN}", // enables the bundled auth policy
     // "allowUnauthenticated": true,          // only in place of bearerToken, only in development
     "requestTimeoutMs": 30000, // optional
+    "sessionIdleTimeoutMs": 1800000, // optional; stateful only
   },
 }
 ```
@@ -87,6 +89,7 @@ registry.register(McpConfig).useValue(mcpConfig);
 | `allowUnauthenticated` | no       | Run with no authentication, deliberately. Required when `bearerToken` is unset; ignored when it is set. Development only.                                                      |
 | `subject`              | no       | `session.subject` for a caller presenting the token. Defaults to `MCP_DEFAULT_SUBJECT` (`'mcp'`). Policies and permission tuples key on it.                                    |
 | `requestTimeoutMs`     | no       | Milliseconds after which `context.signal` aborts. Defaults to `MCP_DEFAULT_REQUEST_TIMEOUT_MS` (30s). Cooperative: forward the signal or the handler runs on.                  |
+| `sessionIdleTimeoutMs` | no       | Stateful only. A session with no request for this long is closed. Defaults to `MCP_DEFAULT_SESSION_IDLE_TIMEOUT_MS` (30 minutes).                                              |
 
 ## Instructions
 
@@ -270,6 +273,29 @@ What the server does for you:
 - In a stateful session, a client that did not negotiate the extension gets a `tools/list` with app-only tools left out and `_meta.ui` stripped, and a `resources/list` without the `ui://` apps.
 - In stateless mode the client's capabilities are never seen (each request gets a fresh `Server`), so `mcpUiSupport` returns `'unknown'` and the listings are sent in full. A UI host needs app-only tools listed to enforce their visibility.
 
+## Asking the person (elicitation)
+
+A tool can stop and ask the person, through their client, before it acts: a confirmation before something destructive, or a value the model should not choose. `context.elicit` sends an MCP `elicitation/create` (form mode) on the tool call's own response stream and resolves with the client's answer.
+
+```ts
+import { mcpElicitationSupport, type McpToolContext } from '@maroonedsoftware/mcp';
+
+async handle(args: Record<string, unknown>, context: McpToolContext) {
+  if (!context.elicit) {
+    const why = mcpElicitationSupport(context) === 'unknown' ? 'this server cannot ask' : 'this client cannot ask';
+    return { isError: true, content: [{ type: 'text' as const, text: `Refused: deleting needs the person's yes, and ${why}.` }] };
+  }
+  const answer = await context.elicit({ message: `Delete ${args.name}?`, requestedSchema: { type: 'object', properties: {} } });
+  if (answer.action !== 'accept') return { isError: true, content: [{ type: 'text' as const, text: 'The person declined.' }] };
+  // ...act
+}
+```
+
+- `context.elicit` is present only in a **stateful** session whose client declared `elicitation` (an empty `{}` or `{ form: {} }`) in `initialize`. A stateless request can carry no server-to-client message, so it is always absent there; a handler that must ask refuses when it is missing.
+- `action` is `'accept'` (with `content` holding the fields), `'decline'` or `'cancel'`. `content` is not checked against `requestedSchema`; validate it before use.
+- It waits `timeoutMs` (default `MCP_DEFAULT_ELICITATION_TIMEOUT_MS`, 5 minutes) and then rejects. The wait does not count against `requestTimeoutMs`: the timeout behind `context.signal` pauses while the person reads.
+- `dispatchStateful` does not settle until the tool call has answered, question included, so a route that wraps the dispatch in a request transaction holds it for as long as the person takes. Keep `timeoutMs` short where that matters.
+
 ## Serving MCP
 
 You own the route. Add `bodyParserMiddleware(['application/json'])` first (ServerKit puts the parsed payload on `ctx.parsedBody`, never on koa's `ctx.request.body`), gate it with `requirePolicy({ policy: false })`, build an `McpRequestContext` from `ctx`, and dispatch. The mode is chosen from `McpConfig.sessionMode`. On Fastify the same context values come from `request.requestId`, `request.logger`, `request.authenticationSession`, and `request.container`, accepted content types go in the route's `config.body`, and the guard goes in `preHandler`.
@@ -315,6 +341,8 @@ router.post('/mcp', bodyParserMiddleware(['application/json']), requirePolicy({ 
 | `initialize`                                                | independent per request                                    | once per session                                                         |
 | Server→client push (progress, notifications, sampling, SSE) | not available                                              | available                                                                |
 | Scaling                                                     | trivial — no session affinity, any node serves any request | requires session affinity (sticky routing or externalized session state) |
+
+In stateful mode a session belongs to the authentication subject that opened it: the same `Mcp-Session-Id` under any other subject is answered `404 Session not found`, exactly as an unknown or closed session is, and that 404 is what tells a client to send a fresh `initialize`. A session idle past `sessionIdleTimeoutMs` is closed on the registry's next request, unless it has a request in flight. Sessions live in memory, so a restart ends them all; spec-following clients recover through the same 404.
 
 Start stateless; it covers request/response tool servers and scales horizontally. Switch to stateful when you need streaming or server-initiated messages. For multi-node stateful deployments, front `McpSessionRegistry` with sticky routing or externalize session/event state (the SDK's `eventStore`, backed by the optional [`@maroonedsoftware/cache`](../cache) peer).
 
@@ -401,6 +429,7 @@ Note that an error thrown from a handler — the 401 above, or `assert`'s 403 �
 - Streamable HTTP only. stdio transport is out of scope.
 - The bundled auth is a static shared token; wire real OAuth resource-server validation before production.
 - Stateful mode assumes single-process session storage unless you externalize it (see [session modes](#session-modes)).
+- Elicitation needs stateful mode. `context.elicit` is always absent on a stateless request.
 - MCP UI support detection needs stateful mode. Stateless requests report `'unknown'` and get unfiltered listings.
 
 ## License

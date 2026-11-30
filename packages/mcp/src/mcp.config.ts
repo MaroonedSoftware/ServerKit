@@ -23,6 +23,12 @@ export type McpSessionMode = 'stateless' | 'stateful';
 export const MCP_DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
 /**
+ * Default idle time (30 minutes) after which a stateful session is closed, applied
+ * when {@link McpConfig.sessionIdleTimeoutMs} is unset.
+ */
+export const MCP_DEFAULT_SESSION_IDLE_TIMEOUT_MS = 1_800_000;
+
+/**
  * Configuration for the MCP package. Declared as an abstract `@Injectable()`
  * class so it doubles as a DI token (mirrors the `Logger` pattern in
  * `@maroonedsoftware/logger` and `DiscordConfig` in `@maroonedsoftware/discord`).
@@ -112,6 +118,14 @@ export interface McpConfig {
    * its async work stops; one that ignores it runs to completion.
    */
   requestTimeoutMs?: number;
+  /**
+   * Stateful mode only: milliseconds a session may go without a request before
+   * the registry closes it. Defaults to {@link MCP_DEFAULT_SESSION_IDLE_TIMEOUT_MS}
+   * (30 minutes). A session with a request in flight is never closed. A client
+   * whose session was closed is answered 404 and starts a new one with
+   * `initialize`, as the protocol has it.
+   */
+  sessionIdleTimeoutMs?: number;
 }
 
 @Injectable()
