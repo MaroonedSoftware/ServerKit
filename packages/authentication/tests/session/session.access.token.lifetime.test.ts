@@ -130,4 +130,18 @@ describe('accessTokenExpiresIn', () => {
 
     expect(lifetimeOf(tokens.accessToken)).toBe(SESSION_LIFETIME.as('seconds'));
   });
+
+  it('takes a per-call lifetime for a token that is never refreshed, and refresh goes back to the configured one', async () => {
+    const service = makeService(ACCESS_LIFETIME);
+    const session = await service.createSession('user-1', {}, factor());
+    const pass = await service.issueTokenForSession(session.sessionToken, Duration.fromObject({ hours: 6 }));
+
+    expect(lifetimeOf(pass.accessToken)).toBe(Duration.fromObject({ hours: 6 }).as('seconds'));
+
+    vi.setSystemTime(DateTime.utc().plus({ hours: 5 }).toJSDate());
+    await expect(service.lookupSessionFromJwt(pass.accessToken)).resolves.toBeDefined();
+
+    const renewed = await service.refreshSession(pass.refreshToken!);
+    expect(lifetimeOf(renewed.accessToken)).toBe(ACCESS_LIFETIME.as('seconds'));
+  });
 });

@@ -741,17 +741,22 @@ export class AuthenticationSessionService {
    * revokes the session and every session rotated from it (see
    * {@link AuthenticationSessionService.refreshSession}).
    *
-   * @param sessionToken - The opaque session token to generate tokens for.
+   * @param sessionToken         - The opaque session token to generate tokens for.
+   * @param accessTokenExpiresIn - Lifetime of this one access token, overriding
+   *   {@link AuthenticationSessionServiceOptions.accessTokenExpiresIn}. For a
+   *   holder that is handed only the access token and never refreshes, such as
+   *   a time-boxed pass, so its token can last as long as the pass does. Tokens
+   *   a later `refreshSession` issues go back to the configured lifetime.
    * @returns An {@link AuthenticationToken} containing the access and refresh tokens.
    * @throws 401 when no session exists for the given token.
    */
-  async issueTokenForSession(sessionToken: string): Promise<AuthenticationToken> {
+  async issueTokenForSession(sessionToken: string, accessTokenExpiresIn?: Duration): Promise<AuthenticationToken> {
     const session = await this.getSession(sessionToken);
     if (!session) {
       throw unauthorizedError('Bearer error="invalid_token"');
     }
 
-    return this.issueTokensForLoadedSession(session);
+    return this.issueTokensForLoadedSession(session, accessTokenExpiresIn);
   }
 
   /**
@@ -1038,7 +1043,7 @@ export class AuthenticationSessionService {
     return undefined;
   }
 
-  private async issueTokensForLoadedSession(session: AuthenticationSession): Promise<AuthenticationToken> {
+  private async issueTokensForLoadedSession(session: AuthenticationSession, accessTokenExpiresIn?: Duration): Promise<AuthenticationToken> {
     const { claims, subject, factors, sessionToken } = session;
 
     const { token, decoded } = this.jwtProvider.create(
@@ -1050,7 +1055,7 @@ export class AuthenticationSessionService {
       subject,
       this.options.issuer,
       session.audience ?? this.options.audience,
-      this.options.accessTokenExpiresIn ?? this.options.expiresIn,
+      accessTokenExpiresIn ?? this.options.accessTokenExpiresIn ?? this.options.expiresIn,
     );
 
     const refresh = this.mintRefreshToken(session);
