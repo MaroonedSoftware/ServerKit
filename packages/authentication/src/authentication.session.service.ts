@@ -85,7 +85,10 @@ export class AuthenticationSessionServiceOptions {
     public readonly issuer: string,
     /** The `aud` claim value(s) to embed in issued JWTs. */
     public readonly audience: string | string[],
-    /** Default session and access-token lifetime when no per-call expiration is provided. */
+    /**
+     * Default session lifetime when no per-call expiration is provided, and the
+     * access-token lifetime too unless {@link accessTokenExpiresIn} is set.
+     */
     public readonly expiresIn: Duration,
     /**
      * Lifetime of session-level refresh tokens. Defaults to 30 days when
@@ -102,6 +105,16 @@ export class AuthenticationSessionServiceOptions {
      * inside it gets the pair too.
      */
     public readonly refreshReuseGrace?: Duration,
+    /**
+     * Lifetime of an access JWT, independent of the session's and the refresh
+     * token's. Defaults to {@link expiresIn}, which is what every access token
+     * lived for before this option existed. Set it shorter than the session (an
+     * hour against a 30-day session, say) so a leaked access token dies long
+     * before the session does; the client renews it through
+     * {@link AuthenticationSessionService.refreshSession}. Revoking the session
+     * still invalidates every access token at once, whatever its `exp`.
+     */
+    public readonly accessTokenExpiresIn?: Duration,
   ) {}
 }
 
@@ -728,17 +741,22 @@ export class AuthenticationSessionService {
    * revokes the session and every session rotated from it (see
    * {@link AuthenticationSessionService.refreshSession}).
    *
-   * @param sessionToken - The opaque session token to generate tokens for.
+   * @param sessionToken         - The opaque session token to generate tokens for.
+   * @param accessTokenExpiresIn - Lifetime of this one access token, overriding
+   *   {@link AuthenticationSessionServiceOptions.accessTokenExpiresIn}. For a
+   *   holder that is handed only the access token and never refreshes, such as
+   *   a time-boxed pass, so its token can last as long as the pass does. Tokens
+   *   a later `refreshSession` issues go back to the configured lifetime.
    * @returns An {@link AuthenticationToken} containing the access and refresh tokens.
    * @throws 401 when no session exists for the given token.
    */
-  async issueTokenForSession(sessionToken: string): Promise<AuthenticationToken> {
+  async issueTokenForSession(sessionToken: string, accessTokenExpiresIn?: Duration): Promise<AuthenticationToken> {
     const session = await this.getSession(sessionToken);
     if (!session) {
       throw unauthorizedError('Bearer error="invalid_token"');
     }
 
-    return this.issueTokensForLoadedSession(session);
+    return this.issueTokensForLoadedSession(session, accessTokenExpiresIn);
   }
 
   /**
@@ -1025,7 +1043,7 @@ export class AuthenticationSessionService {
     return undefined;
   }
 
-  private async issueTokensForLoadedSession(session: AuthenticationSession): Promise<AuthenticationToken> {
+  private async issueTokensForLoadedSession(session: AuthenticationSession, accessTokenExpiresIn?: Duration): Promise<AuthenticationToken> {
     const { claims, subject, factors, sessionToken } = session;
 
     const { token, decoded } = this.jwtProvider.create(
@@ -1037,7 +1055,7 @@ export class AuthenticationSessionService {
       subject,
       this.options.issuer,
       session.audience ?? this.options.audience,
-      this.options.expiresIn,
+      accessTokenExpiresIn ?? this.options.accessTokenExpiresIn ?? this.options.expiresIn,
     );
 
     const refresh = this.mintRefreshToken(session);
