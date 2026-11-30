@@ -14,6 +14,7 @@ pnpm add @maroonedsoftware/encryption
 - **Random IVs** — a fresh 96-bit IV per encryption means identical plaintexts always produce different ciphertexts
 - **Direct encryption** — `encrypt` / `decrypt` for straightforward use cases
 - **Envelope encryption** — `encryptWithNewDek` / `decryptWithDek` for per-record key isolation and efficient key rotation
+- **Key rotation** — construct with an `EncryptionKeyring` and every new ciphertext carries the ID of the key that wrote it, so old keys can be kept for decryption while new values use the current one
 - **Passphrase-derived keys** — `EncryptionProvider.createKey(secret)` stretches a passphrase into a 32-byte key with Argon2id (memory-hard, OWASP-recommended)
 - **PKCE helpers** — `pkceCreateVerifier` / `pkceCreateChallenge` for OAuth 2.0 PKCE (RFC 7636) flows
 - **DI-friendly** — decorated with `@Injectable()` for injectkit containers
@@ -99,6 +100,46 @@ const plaintext = enc.decryptWithDek(encryptedValue, encryptedDek);
 
 ---
 
+### Rotating the master key
+
+Construct the provider with an `EncryptionKeyring` instead of a single key. New values are encrypted under `currentKeyId` and carry its ID; each value decrypts under the key its ID names, so older keys stay in the ring until nothing uses them. Values written by a single-key provider carry no ID and decrypt under `legacyKeyId`.
+
+```typescript
+import { EncryptionProvider, type EncryptionKeyring } from '@maroonedsoftware/encryption';
+
+const keyring: EncryptionKeyring = {
+  currentKeyId: '2026.12',
+  keys: {
+    '2026.12': Buffer.from(process.env.ENCRYPTION_KEY_2026_12!, 'hex'),
+    '2026.01': Buffer.from(process.env.ENCRYPTION_KEY_2026_01!, 'hex'),
+  },
+  legacyKeyId: '2026.01', // the key untagged values were written with
+};
+const encryption = new EncryptionProvider(keyring);
+
+encryption.encrypt('secret'); // "2026.12:<iv>:<authTag>:<ciphertext>"
+```
+
+To rotate: add the new key, make it current, and keep the old one in `keys`. Every value written from then on uses the new key while old ones still decrypt.
+
+To retire an old key, move what it wrote with `reencrypt`, which decrypts a value under whichever key it names and encrypts it under the current one. `needsReencrypt` reads only the key ID, so a sweep can skip what has already moved. For an envelope, rewrap the `encryptedDek`; the value under the DEK does not change.
+
+```typescript
+for (const row of await db.selectFrom('secrets').selectAll().execute()) {
+  if (encryption.needsReencrypt(row.value)) {
+    await db
+      .updateTable('secrets')
+      .set({ value: encryption.reencrypt(row.value) })
+      .where('id', '=', row.id)
+      .execute();
+  }
+}
+```
+
+Drop the old key from `keys` (and `legacyKeyId`) only once nothing names it.
+
+---
+
 ## Ciphertext format
 
 All ciphertexts use the format:
@@ -117,19 +158,49 @@ All three segments are lowercase hex strings, separated by colons:
 
 The auth tag ensures that any modification to the ciphertext — however small — causes decryption to throw. Tampered values can never be silently decrypted.
 
+A provider constructed with an `EncryptionKeyring` prefixes a fourth segment, the key ID:
+
+```
+<keyId>:<iv>:<authTag>:<ciphertext>
+```
+
+The key ID is bound into the auth tag as additional authenticated data, so a value whose ID was altered, or stripped to look like an untagged one, fails to decrypt even when the ID it now names holds the same key material. A single-key provider writes and reads only the three-segment form, exactly as before.
+
 ---
 
 ## API Reference
 
-### `new EncryptionProvider(key: Buffer)`
+### `new EncryptionProvider(key: Buffer | EncryptionKeyring)`
 
-Constructs the provider with a 256-bit master key.
+Constructs the provider with a 256-bit master key, or with a keyring of them.
 
-| Parameter | Type     | Description                               |
-| --------- | -------- | ----------------------------------------- |
-| `key`     | `Buffer` | A 32-byte (256-bit) master encryption key |
+| Parameter | Type                          | Description                                                     |
+| --------- | ----------------------------- | --------------------------------------------------------------- |
+| `key`     | `Buffer \| EncryptionKeyring` | A 32-byte (256-bit) master encryption key, or a keyring of them |
 
-Throws HTTP 400 when the key is not exactly 32 bytes.
+Throws HTTP 400 when a key is not exactly 32 bytes, a key ID is not 1 to 64 letters, digits, `.`, `_` or `-`, or the keyring's `currentKeyId` or `legacyKeyId` is not one of its `keys`.
+
+### `EncryptionKeyring`
+
+| Field          | Type                               | Description                                                                       |
+| -------------- | ---------------------------------- | --------------------------------------------------------------------------------- |
+| `currentKeyId` | `string`                           | The key every new value is encrypted under                                        |
+| `keys`         | `Readonly<Record<string, Buffer>>` | Every key a stored value may name, by ID. Stored in the clear in every ciphertext |
+| `legacyKeyId`  | `string \| undefined`              | The key an untagged value decrypts under. Unset, untagged values are refused      |
+
+---
+
+### `reencrypt(encoded: string): string`
+
+Decrypts a value from `encrypt` (or an `encryptedDek`) under whichever key it names, or under `legacyKeyId` when it names none, and encrypts it again under the current key. Always returns a fresh ciphertext. Throws whatever `decrypt` throws.
+
+### `needsReencrypt(encoded: string): boolean`
+
+`true` when a value is under any key other than the current one, including an untagged legacy value. Reads only the key ID: it neither authenticates the value nor needs its key. Always `false` for a single-key provider.
+
+### `keyIdOf(encoded: string): string | undefined`
+
+The key ID a value carries, or `undefined` for an untagged value. Parses only. Throws on an invalid format.
 
 ---
 
