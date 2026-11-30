@@ -255,6 +255,67 @@ export class EncryptionProvider {
     return this.decryptWithKey(encryptedValue, dek);
   }
 
+  /**
+   * Move a value to the current key: decrypt it under whichever key it names (or
+   * the legacy key, for an untagged value) and encrypt it again under the
+   * keyring's current key.
+   *
+   * For an envelope from {@link encryptWithNewDek}, pass the `encryptedDek`: the
+   * DEK is what the master key wraps, and the `encryptedValue` stays as it is.
+   * Always returns a fresh ciphertext; use {@link needsReencrypt} to skip values
+   * already under the current key.
+   *
+   * @param encoded - A value from {@link encrypt}, or an `encryptedDek`.
+   * @returns The same plaintext encrypted under the current key.
+   * @throws Whatever {@link decrypt} throws for the value.
+   *
+   * @example
+   * ```typescript
+   * for (const row of rows) {
+   *   if (encryption.needsReencrypt(row.secret)) {
+   *     await save(row.id, encryption.reencrypt(row.secret));
+   *   }
+   * }
+   * ```
+   */
+  reencrypt(encoded: string): string {
+    return this.encryptWithMaster(this.decryptWithMaster(encoded));
+  }
+
+  /**
+   * Whether a value is under some key other than the keyring's current one,
+   * including an untagged legacy value. Reads only the key ID, so it neither
+   * authenticates the value nor needs its key. Always `false` for a
+   * single-key provider, which has no other key to move to.
+   *
+   * @param encoded - A value from {@link encrypt}, or an `encryptedDek`.
+   * @throws When the ciphertext format is invalid.
+   */
+  needsReencrypt(encoded: string): boolean {
+    if (this.key) {
+      return false;
+    }
+    return this.keyIdOf(encoded) !== this.currentKeyId;
+  }
+
+  /**
+   * The key ID a value carries, or `undefined` for an untagged value. Parses
+   * only; it does not authenticate the value or check the ID is in the keyring.
+   *
+   * @param encoded - A value from {@link encrypt}, or an `encryptedDek`.
+   * @throws When the ciphertext format is invalid.
+   */
+  keyIdOf(encoded: string): string | undefined {
+    const parts = encoded.split(SEPARATOR);
+    if (parts.length === 3) {
+      return undefined;
+    }
+    if (parts.length === 4) {
+      return parts[0];
+    }
+    throw new Error('EncryptionProvider: invalid ciphertext format');
+  }
+
   /** Encrypt under the single key untagged, or under the keyring's current key tagged with its ID. */
   private encryptWithMaster(plaintext: string): string {
     if (this.key) {

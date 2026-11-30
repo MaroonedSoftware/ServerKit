@@ -122,6 +122,22 @@ encryption.encrypt('secret'); // "2026.12:<iv>:<authTag>:<ciphertext>"
 
 To rotate: add the new key, make it current, and keep the old one in `keys`. Every value written from then on uses the new key while old ones still decrypt.
 
+To retire an old key, move what it wrote with `reencrypt`, which decrypts a value under whichever key it names and encrypts it under the current one. `needsReencrypt` reads only the key ID, so a sweep can skip what has already moved. For an envelope, rewrap the `encryptedDek`; the value under the DEK does not change.
+
+```typescript
+for (const row of await db.selectFrom('secrets').selectAll().execute()) {
+  if (encryption.needsReencrypt(row.value)) {
+    await db
+      .updateTable('secrets')
+      .set({ value: encryption.reencrypt(row.value) })
+      .where('id', '=', row.id)
+      .execute();
+  }
+}
+```
+
+Drop the old key from `keys` (and `legacyKeyId`) only once nothing names it.
+
 ---
 
 ## Ciphertext format
@@ -171,6 +187,20 @@ Throws HTTP 400 when a key is not exactly 32 bytes, a key ID is not 1 to 64 lett
 | `currentKeyId` | `string`                           | The key every new value is encrypted under                                        |
 | `keys`         | `Readonly<Record<string, Buffer>>` | Every key a stored value may name, by ID. Stored in the clear in every ciphertext |
 | `legacyKeyId`  | `string \| undefined`              | The key an untagged value decrypts under. Unset, untagged values are refused      |
+
+---
+
+### `reencrypt(encoded: string): string`
+
+Decrypts a value from `encrypt` (or an `encryptedDek`) under whichever key it names, or under `legacyKeyId` when it names none, and encrypts it again under the current key. Always returns a fresh ciphertext. Throws whatever `decrypt` throws.
+
+### `needsReencrypt(encoded: string): boolean`
+
+`true` when a value is under any key other than the current one, including an untagged legacy value. Reads only the key ID: it neither authenticates the value nor needs its key. Always `false` for a single-key provider.
+
+### `keyIdOf(encoded: string): string | undefined`
+
+The key ID a value carries, or `undefined` for an untagged value. Parses only. Throws on an invalid format.
 
 ---
 

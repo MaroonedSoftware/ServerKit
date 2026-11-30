@@ -128,4 +128,47 @@ describe('EncryptionProvider with a keyring', () => {
       expect(() => new EncryptionProvider(newKey).decrypt(tagged)).toThrow('invalid ciphertext format');
     });
   });
+
+  describe('re-encrypting to the current key', () => {
+    const before = new EncryptionProvider({ currentKeyId: 'k1', keys: { k1: oldKey } });
+    const provider = new EncryptionProvider(keyring);
+
+    it('moves a value under an older key to the current one', () => {
+      const moved = provider.reencrypt(before.encrypt('secret'));
+      expect(provider.keyIdOf(moved)).toBe('k2');
+      expect(provider.decrypt(moved)).toBe('secret');
+      // Readable without the old key once moved.
+      expect(new EncryptionProvider({ currentKeyId: 'k2', keys: { k2: newKey } }).decrypt(moved)).toBe('secret');
+    });
+
+    it('moves an untagged legacy value to the current one', () => {
+      const moved = provider.reencrypt(new EncryptionProvider(oldKey).encrypt('legacy'));
+      expect(provider.keyIdOf(moved)).toBe('k2');
+      expect(provider.decrypt(moved)).toBe('legacy');
+    });
+
+    it('rewraps an envelope DEK without touching the value under it', () => {
+      const { encryptedValue, encryptedDek } = new EncryptionProvider(oldKey).encryptWithNewDek('enveloped');
+      const rewrapped = provider.reencrypt(encryptedDek);
+      expect(provider.keyIdOf(rewrapped)).toBe('k2');
+      expect(new EncryptionProvider({ currentKeyId: 'k2', keys: { k2: newKey } }).decryptWithDek(encryptedValue, rewrapped)).toBe('enveloped');
+    });
+
+    it('refuses to move a value whose key id was tampered with', () => {
+      expect(() => provider.reencrypt(retag(provider.encrypt('secret'), 'k1'))).toThrow();
+    });
+
+    it('says which values need moving', () => {
+      expect(provider.needsReencrypt(before.encrypt('x'))).toBe(true);
+      expect(provider.needsReencrypt(new EncryptionProvider(oldKey).encrypt('x'))).toBe(true);
+      expect(provider.needsReencrypt(provider.encrypt('x'))).toBe(false);
+      expect(new EncryptionProvider(oldKey).needsReencrypt(new EncryptionProvider(oldKey).encrypt('x'))).toBe(false);
+    });
+
+    it('reads the key id without decrypting', () => {
+      expect(provider.keyIdOf(provider.encrypt('x'))).toBe('k2');
+      expect(provider.keyIdOf(new EncryptionProvider(oldKey).encrypt('x'))).toBeUndefined();
+      expect(() => provider.keyIdOf('nope')).toThrow('invalid ciphertext format');
+    });
+  });
 });

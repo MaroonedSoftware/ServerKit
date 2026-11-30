@@ -34,16 +34,19 @@ Node's `crypto`, so Node-only.
 
 ### Direct and envelope encryption (`src/encryption.provider.ts`)
 
-| Export               | Kind          | Shape                                                                                    | Notes                                                                                      |
-| -------------------- | ------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `ARGON2ID_DEFAULTS`  | constant      | `{ memoryCost: 19_456, timeCost: 2, parallelism: 1, outputLen: 32 }`                     | OWASP 2024 Password Storage parameters. **Shared with `authentication`.**                  |
-| `EncryptionProvider` | class         | `@Injectable() new EncryptionProvider(key: Buffer \| EncryptionKeyring)`                 | Throws `httpError(400)` when a key is not exactly 32 bytes or the keyring is inconsistent. |
-| `EncryptionKeyring`  | interface     | `{ currentKeyId: string; keys: Readonly<Record<string, Buffer>>; legacyKeyId?: string }` | Keys by ID. New values use `currentKeyId`; untagged values decrypt under `legacyKeyId`.    |
-| `.createKey`         | static method | `(secret: string, salt: Buffer = randomBytes(16)) => Promise<{ key, salt }>`             | Argon2id KDF. **Persist the salt** or the data is unrecoverable.                           |
-| `#encrypt`           | method        | `(plaintext: string) => string`                                                          | Master key encrypts directly.                                                              |
-| `#decrypt`           | method        | `(encoded: string) => string`                                                            | —                                                                                          |
-| `#encryptWithNewDek` | method        | `(plaintext: string) => { encryptedValue: string; encryptedDek: string }`                | Fresh random 256-bit DEK per value; the master key wraps the DEK.                          |
-| `#decryptWithDek`    | method        | `(encryptedValue: string, encryptedDek: string) => string`                               | —                                                                                          |
+| Export               | Kind          | Shape                                                                                    | Notes                                                                                                        |
+| -------------------- | ------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `ARGON2ID_DEFAULTS`  | constant      | `{ memoryCost: 19_456, timeCost: 2, parallelism: 1, outputLen: 32 }`                     | OWASP 2024 Password Storage parameters. **Shared with `authentication`.**                                    |
+| `EncryptionProvider` | class         | `@Injectable() new EncryptionProvider(key: Buffer \| EncryptionKeyring)`                 | Throws `httpError(400)` when a key is not exactly 32 bytes or the keyring is inconsistent.                   |
+| `EncryptionKeyring`  | interface     | `{ currentKeyId: string; keys: Readonly<Record<string, Buffer>>; legacyKeyId?: string }` | Keys by ID. New values use `currentKeyId`; untagged values decrypt under `legacyKeyId`.                      |
+| `.createKey`         | static method | `(secret: string, salt: Buffer = randomBytes(16)) => Promise<{ key, salt }>`             | Argon2id KDF. **Persist the salt** or the data is unrecoverable.                                             |
+| `#encrypt`           | method        | `(plaintext: string) => string`                                                          | Master key encrypts directly.                                                                                |
+| `#decrypt`           | method        | `(encoded: string) => string`                                                            | —                                                                                                            |
+| `#encryptWithNewDek` | method        | `(plaintext: string) => { encryptedValue: string; encryptedDek: string }`                | Fresh random 256-bit DEK per value; the master key wraps the DEK.                                            |
+| `#decryptWithDek`    | method        | `(encryptedValue: string, encryptedDek: string) => string`                               | —                                                                                                            |
+| `#reencrypt`         | method        | `(encoded: string) => string`                                                            | Decrypt under the named (or legacy) key, encrypt under the current one. Pass `encryptedDek` for an envelope. |
+| `#needsReencrypt`    | method        | `(encoded: string) => boolean`                                                           | Not under the current key. Reads the ID only; `false` for a single-key provider.                             |
+| `#keyIdOf`           | method        | `(encoded: string) => string \| undefined`                                               | The ID a value carries, `undefined` when untagged. Parses only.                                              |
 
 Ciphertext format is `<iv>:<authTag>:<ciphertext>`, hex-encoded and colon-separated: AES-256-GCM
 with a 96-bit random IV and a 128-bit auth tag. The random IV means identical plaintexts produce
