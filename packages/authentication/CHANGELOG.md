@@ -1,5 +1,20 @@
 # @maroonedsoftware/authentication
 
+## 6.9.0
+
+### Minor Changes
+
+- 46a118f: An access token can now live for less than its session. `AuthenticationSessionServiceOptions` takes an optional sixth argument, `accessTokenExpiresIn`, used only where the access JWT is minted, so a 1-hour access token can sit on a 30-day session and 30-day refresh token and be renewed through `refreshSession`. Unset, access tokens keep living for `expiresIn` as before.
+
+  `issueTokenForSession` takes an optional per-call access-token lifetime, for a holder that is handed only the access token and never refreshes, such as a time-boxed pass. A later `refreshSession` goes back to the configured lifetime.
+
+- 90f4cbd: A step-up no longer extends a session. `rotateSession` and `updateSession` (and so `createOrUpdateSession` on a live session) keep the session's absolute `expiresAt` when no `expiration` is passed, where they used to reset it to now plus `expiresIn`, so re-verifying a factor 29 days into a 30-day session leaves one day, not thirty. The cache TTL is the time that is left, and a session already past its expiry is refused with a 401. Passing `expiration` still moves the expiry to now plus that lifetime, for a caller that wants a sliding session.
+
+### Patch Changes
+
+- Updated dependencies [e2ae37a]
+  - @maroonedsoftware/encryption@0.6.0
+
 ## 6.8.1
 
 ### Patch Changes
