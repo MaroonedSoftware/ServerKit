@@ -284,6 +284,18 @@ export class FidoFactorService {
     return registrationId;
   }
 
+  /**
+   * Drop the actor's open-registration pointer, but only while it still names
+   * `registrationId`. A newer registration started meanwhile owns the pointer,
+   * and deleting it would leave that registration unreachable by actor.
+   */
+  private async clearActorPointer(actorId: string, registrationId: string) {
+    const actorKey = this.getRegistrationKey(actorId);
+    if ((await this.cache.get(actorKey)) === registrationId) {
+      await this.cache.delete(actorKey);
+    }
+  }
+
   private async lookupChallenge(challengeId: string) {
     const response = await this.cache.get(this.getChallengeKey(challengeId));
     return response ? (JSON.parse(response) as ChallengePayload) : undefined;
@@ -404,9 +416,15 @@ export class FidoFactorService {
    *   to the actor-keyed lookup; on a cache miss it is used as the id of the
    *   freshly cached registration, which supersedes the actor's previous one.
    * @returns `{ registrationId, attestation: { rp, user, challenge, pubKeyCredParams, timeout, attestation }, expiresAt, issuedAt, alreadyRegistered }`. `attestation.user.id` and `attestation.challenge` are base64 strings ready for the browser.
+   * @throws HTTP 400 when `registrationId` names another actor's pending registration.
    */
   async registerFidoFactor(actorId: string, options: RegisterFidoFactorOptions, registrationId?: string) {
     const existingRegistration = registrationId ? await this.lookupRegistration(registrationId) : await this.lookupRegistrationByValue(actorId);
+    // An id names one actor's registration. Another actor's id is refused
+    // rather than answered with its challenge or overwritten with a new one.
+    if (existingRegistration && existingRegistration.actorId !== actorId) {
+      throw httpError(400).withDetails({ registrationId: 'invalid registration' });
+    }
     if (existingRegistration) {
       // The cached attestationOptions.user.id was an ArrayBuffer that JSON
       // stringification flattened into `{}`; rebuild the base64 id from the
@@ -459,8 +477,9 @@ export class FidoFactorService {
    * Complete FIDO factor registration by verifying the authenticator's
    * attestation against the cached challenge and persisting the new factor.
    *
-   * On success the cached registration entries (under both the registration id
-   * and the actor) are deleted so the challenge cannot be replayed. A
+   * On success the cached registration is deleted so the challenge cannot be
+   * replayed, and so is the actor's pointer to it, unless a newer registration
+   * has taken the pointer over in the meantime. A
    * registration superseded by a later {@link registerFidoFactor} call for the
    * same actor answers 404, like an expired one.
    *
@@ -470,6 +489,7 @@ export class FidoFactorService {
    *   `id`/`rawId` and the attestation response fields base64-encoded.
    * @returns The newly created {@link FidoFactor}.
    * @throws HTTP 404 when the registration has expired or does not exist.
+   * @throws HTTP 400 when `actorId` does not match the actor that started the registration.
    * @throws HTTP 401 (`WWW-Authenticate: Bearer error="invalid_credentials"`)
    *   when attestation verification fails. The original error is attached as the cause.
    */
@@ -477,6 +497,13 @@ export class FidoFactorService {
     const payload = await this.lookupRegistration(registrationId);
     if (!payload) {
       throw httpError(404).withDetails({ registrationId: 'not found' });
+    }
+
+    // A registration belongs to the actor that started it. Without this check
+    // one account could complete another account's pending passkey setup and
+    // attach its own credential to it.
+    if (payload.actorId !== actorId) {
+      throw httpError(400).withDetails({ actorId: 'invalid actor' });
     }
 
     const id = Uint8Array.from(Buffer.from(credential.id, 'base64')).buffer;
@@ -491,7 +518,7 @@ export class FidoFactorService {
       if ((await this.cache.take(this.getRegistrationKey(registrationId))) === null) {
         throw new Error('registration already consumed');
       }
-      await this.cache.delete(this.getRegistrationKey(actorId));
+      await this.clearActorPointer(actorId, registrationId);
 
       const factor = await this.fidoFactorRepository.createFactor(actorId, {
         publicKey: result.authnrData.get('credentialPublicKeyPem'),

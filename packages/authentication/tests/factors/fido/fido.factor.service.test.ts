@@ -342,6 +342,18 @@ describe('FidoFactorService', () => {
   });
 
   describe('one open registration per actor', () => {
+    it("refuses a registrationId that names another actor's registration, without revealing or replacing it", async () => {
+      await service.registerFidoFactor('actor-1', makeRegisterOptions(), 'reg-a');
+      const before = cache._store.get('fido_factor_registration_reg-a');
+
+      await expect(service.registerFidoFactor('actor-2', makeRegisterOptions(), 'reg-a')).rejects.toMatchObject({
+        statusCode: 400,
+        details: { registrationId: 'invalid registration' },
+      });
+      expect(cache._store.get('fido_factor_registration_reg-a')).toBe(before);
+      expect(cache._store.has('fido_factor_registration_actor-2')).toBe(false);
+    });
+
     it('leaves only the newest registration cached when each call supplies a new id', async () => {
       await service.registerFidoFactor('actor-1', makeRegisterOptions(), 'reg-a');
       await service.registerFidoFactor('actor-1', makeRegisterOptions(), 'reg-b');
@@ -469,6 +481,47 @@ describe('FidoFactorService', () => {
 
       expect(cache._store.has(`fido_factor_registration_${registration.registrationId}`)).toBe(false);
       expect(cache._store.has('fido_factor_registration_actor-1')).toBe(false);
+    });
+
+    it("refuses to complete another actor's registration and leaves it completable by its owner", async () => {
+      const registration = await service.registerFidoFactor('actor-1', makeRegisterOptions());
+      const credential = buildAttestationCredential({
+        authenticator: createAuthenticator(),
+        rpId: RP_ID,
+        origin: RP_ORIGIN,
+        challenge: registration.attestation.challenge,
+      });
+
+      await expect(service.createFidoFactorFromRegistration('actor-2', registration.registrationId, credential)).rejects.toMatchObject({
+        statusCode: 400,
+        details: { actorId: 'invalid actor' },
+      });
+      expect(repo.createFactor).not.toHaveBeenCalled();
+      expect(await service.hasPendingRegistration(registration.registrationId)).toBe(true);
+
+      await expect(service.createFidoFactorFromRegistration('actor-1', registration.registrationId, credential)).resolves.toMatchObject({
+        actorId: 'actor-1',
+      });
+    });
+
+    it("keeps the actor's pointer when it names a newer registration than the one completed", async () => {
+      const older = await service.registerFidoFactor('actor-1', makeRegisterOptions(), 'reg-old');
+      // A second registration open at once: left by an earlier release, or
+      // started while this completion ran.
+      const olderRaw = cache._store.get('fido_factor_registration_reg-old')!;
+      await service.registerFidoFactor('actor-1', makeRegisterOptions(), 'reg-new');
+      cache._store.set('fido_factor_registration_reg-old', olderRaw);
+
+      const credential = buildAttestationCredential({
+        authenticator: createAuthenticator(),
+        rpId: RP_ID,
+        origin: RP_ORIGIN,
+        challenge: older.attestation.challenge,
+      });
+      await service.createFidoFactorFromRegistration('actor-1', 'reg-old', credential);
+
+      expect(cache._store.get('fido_factor_registration_actor-1')).toBe('reg-new');
+      expect(await service.hasPendingRegistration('reg-new')).toBe(true);
     });
 
     it('creates one factor when the same registration is completed concurrently', async () => {

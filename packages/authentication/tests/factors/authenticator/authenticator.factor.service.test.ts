@@ -271,6 +271,20 @@ describe('AuthenticatorFactorService', () => {
       });
     });
 
+    it("refuses a registrationId that names another actor's setup, without revealing or replacing it", async () => {
+      const statefulCache = makeStatefulCache();
+      service = new AuthenticatorFactorService(makeOptions(), otpProvider, repo, encryptionProvider, statefulCache);
+      await service.registerAuthenticatorFactor('actor-1', undefined, undefined, 'reg-a');
+      const before = await statefulCache.get('authenticator_factor_registration_reg-a');
+
+      await expect(service.registerAuthenticatorFactor('actor-2', undefined, undefined, 'reg-a')).rejects.toMatchObject({
+        statusCode: 400,
+        details: { registrationId: 'invalid registration' },
+      });
+      expect(await statefulCache.get('authenticator_factor_registration_reg-a')).toBe(before);
+      expect(await statefulCache.get('authenticator_factor_registration_actor-2')).toBeNull();
+    });
+
     it('persists the supplied label on the cached registration payload', async () => {
       await service.registerAuthenticatorFactor('actor-1', 'Personal phone');
 
@@ -364,14 +378,35 @@ describe('AuthenticatorFactorService', () => {
     });
 
     it('deletes the cached registration entries after a successful registration', async () => {
-      const payload = makeRegistrationPayload({ actorId: 'actor-1' });
-      cache.get = vi.fn().mockResolvedValue(JSON.stringify(payload));
+      const statefulCache = makeStatefulCache({
+        'authenticator_factor_registration_reg-id-1': JSON.stringify(makeRegistrationPayload()),
+        'authenticator_factor_registration_actor-1': 'reg-id-1',
+      });
+      service = new AuthenticatorFactorService(makeOptions(), otpProvider, repo, encryptionProvider, statefulCache);
       repo.createFactor = vi.fn().mockResolvedValue(makeAuthenticatorFactor());
 
       await service.createAuthenticatorFactorFromRegistration('actor-1', 'reg-id-1', '123456');
 
-      expect(cache.delete).toHaveBeenCalledWith('authenticator_factor_registration_reg-id-1');
-      expect(cache.delete).toHaveBeenCalledWith('authenticator_factor_registration_actor-1');
+      expect(statefulCache.delete).toHaveBeenCalledWith('authenticator_factor_registration_reg-id-1');
+      expect(statefulCache.delete).toHaveBeenCalledWith('authenticator_factor_registration_actor-1');
+      expect(await statefulCache.get('authenticator_factor_registration_actor-1')).toBeNull();
+    });
+
+    it("keeps the actor's pointer when it names a newer setup than the one completed", async () => {
+      // Two setups open at once: left by an earlier release, or a newer one
+      // started while this completion ran.
+      const statefulCache = makeStatefulCache({
+        'authenticator_factor_registration_reg-old': JSON.stringify(makeRegistrationPayload({ id: 'reg-old' })),
+        'authenticator_factor_registration_reg-new': JSON.stringify(makeRegistrationPayload({ id: 'reg-new' })),
+        'authenticator_factor_registration_actor-1': 'reg-new',
+      });
+      service = new AuthenticatorFactorService(makeOptions(), otpProvider, repo, encryptionProvider, statefulCache);
+      repo.createFactor = vi.fn().mockResolvedValue(makeAuthenticatorFactor());
+
+      await service.createAuthenticatorFactorFromRegistration('actor-1', 'reg-old', '123456');
+
+      expect(await statefulCache.get('authenticator_factor_registration_actor-1')).toBe('reg-new');
+      expect(await service.hasPendingRegistration('reg-new')).toBe(true);
     });
   });
 

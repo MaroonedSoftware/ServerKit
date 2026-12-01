@@ -122,6 +122,18 @@ export class AuthenticatorFactorService {
     return registrationId;
   }
 
+  /**
+   * Drop the actor's open-registration pointer, but only while it still names
+   * `registrationId`. A newer registration started meanwhile owns the pointer,
+   * and deleting it would leave that registration unreachable by actor.
+   */
+  private async clearActorPointer(actorId: string, registrationId: string) {
+    const actorKey = this.getRegistrationKey(actorId);
+    if ((await this.cache.get(actorKey)) === registrationId) {
+      await this.cache.delete(actorKey);
+    }
+  }
+
   private async lookupRegistration(registrationId: string) {
     const response = await this.cache.get(this.getRegistrationKey(registrationId));
 
@@ -168,9 +180,15 @@ export class AuthenticatorFactorService {
    *   provisioning URI, the QR code as a data URL, when the registration
    *   expires and was originally issued (both as Luxon `DateTime`s), and
    *   whether this call hit a previously-cached pending registration.
+   * @throws HTTP 400 when `registrationId` names another actor's pending registration.
    */
   async registerAuthenticatorFactor(actorId: string, label?: string, options?: OtpOptions, registrationId?: string) {
     const existingRegistration = registrationId ? await this.lookupRegistration(registrationId) : await this.lookupRegistrationByActorId(actorId);
+    // An id names one actor's registration. Another actor's id is refused
+    // rather than answered with its secret or overwritten with a new one.
+    if (existingRegistration && existingRegistration.actorId !== actorId) {
+      throw httpError(400).withDetails({ registrationId: 'invalid registration' });
+    }
     if (existingRegistration) {
       return {
         registrationId: existingRegistration.id,
@@ -227,8 +245,9 @@ export class AuthenticatorFactorService {
    * Complete authenticator factor registration by verifying the first TOTP code
    * and persisting the factor.
    *
-   * On success the cached registration entries (under both the registration id
-   * and the actor id) are deleted so the secret cannot be replayed.
+   * On success the cached registration is deleted so the secret cannot be
+   * replayed, and so is the actor's pointer to it, unless a newer registration
+   * has taken the pointer over in the meantime.
    *
    * A registration superseded by a later {@link registerAuthenticatorFactor}
    * call for the same actor is gone from the cache and answers 404, like an
@@ -267,7 +286,7 @@ export class AuthenticatorFactorService {
     });
 
     await this.cache.delete(this.getRegistrationKey(registrationId));
-    await this.cache.delete(this.getRegistrationKey(payload.actorId));
+    await this.clearActorPointer(payload.actorId, registrationId);
 
     // `privilege`: a new second factor raises the assurance every future session
     // can reach.
