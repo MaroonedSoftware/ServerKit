@@ -1,5 +1,25 @@
 # @maroonedsoftware/authentication
 
+## 7.0.0
+
+### Major Changes
+
+- a8ded17: Authenticator and passkey setups can be bound to the session that starts them, and an id-less start no longer returns the open setup's secret to whoever asks.
+
+  `registerAuthenticatorFactor` takes an optional fifth argument, `binding`, and `RegisterFidoFactorOptions` an optional `binding` field: an opaque string such as a digest of the session token, of which only the SHA-256 is cached. An actor still has one open setup of each kind. A call resumes it (`alreadyRegistered: true`, same secret or challenge) only when it carries the same binding, or, without a binding, when it names the setup by its own `registrationId` and the setup was started unbound. Any other call supersedes the open setup and issues a fresh secret or challenge. `createAuthenticatorFactorFromRegistration` and `createFidoFactorFromRegistration` take the binding as a new last argument and answer 400 with `{ binding: 'invalid binding' }` when a bound setup is completed without it or with another one, before the code or attestation is checked. Setups started without a binding, including ones cached by earlier releases, complete as before.
+
+  **Breaking:** an id-less call without a binding (`registerAuthenticatorFactor(actorId, label)`, `registerFidoFactor(actorId, options)`) used to return the actor's open setup, TOTP seed or attestation challenge included, to any session on the account. It now always issues a fresh setup with `alreadyRegistered: false` and supersedes the open one. This is a major release rather than an opt-in because the old default handed one session's secret to another, and every caller of that path was exposed. To re-show the same QR code or reuse the same challenge on a repeat visit, pass a `binding` to both the start and the completion. There is no option to restore the old behaviour, and nothing needs to touch the library's internal per-actor cache key.
+
+### Minor Changes
+
+- 0d8d021: `createOrUpdateSession` takes an optional seventh argument, `{ rotate: true }`, that rotates an existing session instead of updating it in place. By default a factor proved on a live session is added to that session's current token, so any copy of the token gains it too (after enrolling an authenticator, say). With `rotate`, the factor and claims go onto a new session through `rotateSession`'s atomic take and successor claim, the old token stops working, and the new session is returned for the caller to issue tokens with `issueTokenForSession` as before. A session for another subject is refused with a 401 before anything is consumed. Without a live session it creates one, as before. Rotate as the last step of the request, after your own fallible database work: a rollback cannot undo the cache write. Existing calls are unchanged.
+- ce25efb: `OAuth2FactorService.beginAuthorization` refuses a `redirectAfter` longer than `OAuth2FactorServiceOptions.maxRedirectAfterLength` with a 400 (`{ redirectAfter: 'must be at most N characters' }`), before any provider work or cache write, matching `OidcFactorService`. The value is cached with the state record for `stateExpiration` on every start, anonymous ones included, so it is now bounded. The new third constructor parameter defaults to 2048 characters.
+- 1f4c3fc: `OidcFactorService.beginAuthorization` refuses a `redirectAfter` longer than `OidcFactorServiceOptions.maxRedirectAfterLength` with a 400 (`{ redirectAfter: 'must be at most N characters' }`), before any provider work or cache write. The value is cached with the state record for `stateExpiration` on every start, anonymous ones included, so it is now bounded. The new fourth constructor parameter defaults to 2048 characters, ample for an in-app path and query; raise or lower it there.
+
+### Patch Changes
+
+- 4278907: A pending authenticator or passkey setup can no longer be used across accounts. `createFidoFactorFromRegistration` now answers 400 with `{ actorId: 'invalid actor' }` when the actor completing a registration is not the one that started it, as `createAuthenticatorFactorFromRegistration` already did; before, one account could complete another account's pending passkey setup. `registerAuthenticatorFactor` and `registerFidoFactor` answer 400 with `{ registrationId: 'invalid registration' }` when the supplied `registrationId` names another actor's pending setup, instead of returning that setup's secret or challenge. Completing a setup now clears the actor's open-setup pointer only while it still names that setup, so a newer setup started in the meantime stays reachable.
+
 ## 6.11.0
 
 ### Minor Changes
