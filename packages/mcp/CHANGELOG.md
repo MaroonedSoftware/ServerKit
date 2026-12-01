@@ -1,5 +1,12 @@
 # @maroonedsoftware/mcp
 
+## 0.10.4
+
+### Patch Changes
+
+- Updated dependencies [77c2098]
+  - @maroonedsoftware/authentication@6.11.0
+
 ## 0.10.3
 
 ### Patch Changes
