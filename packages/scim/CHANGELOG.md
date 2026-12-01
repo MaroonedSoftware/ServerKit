@@ -1,5 +1,13 @@
 # @maroonedsoftware/scim
 
+## 1.1.10
+
+### Patch Changes
+
+- Updated dependencies [8153a7a]
+  - @maroonedsoftware/authentication@6.10.1
+  - @maroonedsoftware/fastify@0.4.17
+
 ## 1.1.9
 
 ### Patch Changes
