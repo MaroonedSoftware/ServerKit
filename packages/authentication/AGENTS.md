@@ -390,7 +390,8 @@ checks belong to the app:
 - **Match the actor.** On `stepped-up` and `linked` results, check that `result.actorId` is the
   actor of the current session before acting on it.
 - **Allow-list `redirectAfter`.** It is returned exactly as `beginAuthorization` received it and is
-  not validated. Redirecting to it unchecked is an open redirect.
+  not validated. Redirecting to it unchecked is an open redirect. Only its length is bounded: OIDC's
+  `beginAuthorization` refuses one over `OidcFactorServiceOptions.maxRedirectAfterLength` (2048) with a 400.
 
 ## Rules for generated code
 

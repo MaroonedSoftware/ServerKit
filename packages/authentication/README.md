@@ -850,7 +850,7 @@ switch (result.kind) {
 
 - **Bind `state` to the browser.** `completeAuthorization` trusts whichever stored state record the callback's `state` names (the PKCE verifier and nonce live in that record, so they do not help). Keep the `state` returned by `beginAuthorization` in a cookie or session for that browser, and refuse a callback whose `state` that browser did not start. Otherwise an attacker can begin a `link` for their own account and send the IdP URL to a victim, whose identity then gets linked to the attacker's account. The same flow allows login CSRF on `sign-in`.
 - **Check the actor.** On `stepped-up` and `linked` results, confirm that `result.actorId` is the actor of the current session.
-- **Allow-list `redirectAfter`.** It is returned as given and never validated, so redirecting to it unchecked is an open redirect.
+- **Allow-list `redirectAfter`.** It is returned as given and never validated, so redirecting to it unchecked is an open redirect. Only its length is bounded: `beginAuthorization` refuses one longer than `OidcFactorServiceOptions.maxRedirectAfterLength` (2048 by default) with a 400, since it is cached with every state record.
 
 ```typescript
 const { url, state } = await oidc.beginAuthorization({ provider: 'google', intent: 'link', actorId });
@@ -2065,11 +2065,12 @@ Abstract class and DI token. Implement `list(): Promise<readonly OidcProviderCon
 
 `OidcFactorServiceOptions`:
 
-| Option                            | Type       | Default    | Description                                                                             |
-| --------------------------------- | ---------- | ---------- | --------------------------------------------------------------------------------------- |
-| `stateExpiration`                 | `Duration` | 10 minutes | How long a state record (the round-trip between authorize and callback) lives           |
-| `pendingAuthorizationExpiration`  | `Duration` | 30 minutes | How long a `new-user` pending authorization survives before the caller must complete it |
-| `authenticatedExchangeExpiration` | `Duration` | 2 minutes  | How long a `stashAuthenticatedExchange` entry lives before the caller must redeem it    |
+| Option                            | Type       | Default    | Description                                                                                                                                                                                       |
+| --------------------------------- | ---------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `stateExpiration`                 | `Duration` | 10 minutes | How long a state record (the round-trip between authorize and callback) lives                                                                                                                     |
+| `pendingAuthorizationExpiration`  | `Duration` | 30 minutes | How long a `new-user` pending authorization survives before the caller must complete it                                                                                                           |
+| `authenticatedExchangeExpiration` | `Duration` | 2 minutes  | How long a `stashAuthenticatedExchange` entry lives before the caller must redeem it                                                                                                              |
+| `maxRedirectAfterLength`          | `number`   | 2048       | Longest `redirectAfter` `beginAuthorization` accepts, in characters; a longer one is a 400 `{ redirectAfter }`. It is cached with every state record, anonymous starts included, so it is bounded |
 
 ### `OidcActorEmailLookup`
 
@@ -2129,7 +2130,7 @@ Mirrors `OidcFactorService`'s public surface. Same method names, same result sha
 | `refreshAccessToken(actorId, factorId)`                              | `Promise<{ accessToken; expiresAt?: DateTime; scopes?; idToken? }>` | Rotate the access token via the adapter's `refreshAccessToken`; throws HTTP 400 when the adapter doesn't implement it |
 | `hasPendingAuthorization(authorizationId)`                           | `Promise<boolean>`                                                  | Check whether a pending authorization is still cached                                                                 |
 
-`OAuth2FactorServiceOptions`: same shape as `OidcFactorServiceOptions` (`stateExpiration` 10 min, `pendingAuthorizationExpiration` 30 min by default).
+`OAuth2FactorServiceOptions`: `stateExpiration` (10 min) and `pendingAuthorizationExpiration` (30 min by default), as on `OidcFactorServiceOptions`.
 
 ### `OAuth2ActorEmailLookup`
 
