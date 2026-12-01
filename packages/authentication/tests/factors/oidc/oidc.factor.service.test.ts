@@ -150,6 +150,42 @@ describe('OidcFactorService', () => {
       });
     });
 
+    it('refuses a redirectAfter over the default 2048 characters before caching anything', async () => {
+      const redirectAfter = `/${'a'.repeat(2048)}`;
+
+      await expect(service.beginAuthorization({ provider: 'google', intent: 'sign-in', redirectAfter })).rejects.toMatchObject({
+        statusCode: 400,
+        details: { redirectAfter: 'must be at most 2048 characters' },
+      });
+      expect(cache.set).not.toHaveBeenCalled();
+      expect(openidClient.buildAuthorizationUrl).not.toHaveBeenCalled();
+    });
+
+    it('accepts a redirectAfter of exactly the limit', async () => {
+      await expect(
+        service.beginAuthorization({ provider: 'google', intent: 'sign-in', redirectAfter: `/${'a'.repeat(2047)}` }),
+      ).resolves.toBeDefined();
+    });
+
+    it('applies a configured maxRedirectAfterLength', async () => {
+      const limited = new OidcFactorService(
+        new OidcFactorServiceOptions(undefined, undefined, undefined, 16),
+        registry,
+        repo,
+        emailLookup,
+        cache,
+        encryption,
+        makeLogger(),
+        makePolicyService(),
+      );
+
+      await expect(limited.beginAuthorization({ provider: 'google', intent: 'sign-in', redirectAfter: '/account/security' })).rejects.toMatchObject({
+        statusCode: 400,
+        details: { redirectAfter: 'must be at most 16 characters' },
+      });
+      await expect(limited.beginAuthorization({ provider: 'google', intent: 'sign-in', redirectAfter: '/welcome' })).resolves.toBeDefined();
+    });
+
     it('throws 404 when the provider is not registered', async () => {
       await expect(service.beginAuthorization({ provider: 'unknown', intent: 'sign-in' })).rejects.toMatchObject({
         statusCode: 404,

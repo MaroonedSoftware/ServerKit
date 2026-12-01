@@ -175,6 +175,9 @@ export interface OidcActorEmailLookup {
 // eslint-disable-next-line @typescript-eslint/no-unsafe-declaration-merging
 export abstract class OidcActorEmailLookup implements OidcActorEmailLookup {}
 
+/** Default for {@link OidcFactorServiceOptions.maxRedirectAfterLength}: ample for an in-app path and query. */
+const DEFAULT_MAX_REDIRECT_AFTER_LENGTH = 2048;
+
 /**
  * Configuration options for {@link OidcFactorService}.
  */
@@ -192,6 +195,13 @@ export class OidcFactorServiceOptions {
      * browser round-trip that issued it.
      */
     public readonly authenticatedExchangeExpiration: Duration = Duration.fromDurationLike({ minutes: 2 }),
+    /**
+     * Longest `redirectAfter` {@link OidcFactorService.beginAuthorization} accepts, in
+     * characters. It is cached with the state record for {@link stateExpiration} on
+     * every start, including anonymous ones, so it is bounded to keep one request from
+     * parking an arbitrarily large value in the cache. Defaults to 2048.
+     */
+    public readonly maxRedirectAfterLength: number = DEFAULT_MAX_REDIRECT_AFTER_LENGTH,
   ) {}
 }
 
@@ -277,8 +287,9 @@ export class OidcFactorService {
    * and {@link completeAuthorization} requires a conforming `auth_time` in the id_token.
    *
    * @throws HTTP 404 when `provider` is not registered.
-   * @throws HTTP 400 when `intent` is `link` or `step-up` without `actorId`, or when `max_age`
-   *   is not a non-negative integer.
+   * @throws HTTP 400 when `intent` is `link` or `step-up` without `actorId`, when `max_age`
+   *   is not a non-negative integer, or when `redirectAfter` is longer than
+   *   {@link OidcFactorServiceOptions.maxRedirectAfterLength}.
    */
   async beginAuthorization(args: {
     provider: string;
@@ -289,6 +300,12 @@ export class OidcFactorService {
   }): Promise<{ url: URL; state: string; expiresAt: DateTime }> {
     if ((args.intent === 'link' || args.intent === 'step-up') && !args.actorId) {
       throw httpError(400).withDetails({ actorId: `required when intent is ${args.intent}` });
+    }
+
+    // Checked before any IdP work, so an oversized value costs nothing.
+    const maxRedirectAfterLength = this.options.maxRedirectAfterLength ?? DEFAULT_MAX_REDIRECT_AFTER_LENGTH;
+    if (args.redirectAfter !== undefined && args.redirectAfter.length > maxRedirectAfterLength) {
+      throw httpError(400).withDetails({ redirectAfter: `must be at most ${maxRedirectAfterLength} characters` });
     }
 
     const config = await this.registry.getConfig(args.provider);

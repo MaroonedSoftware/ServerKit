@@ -15,6 +15,7 @@ import { DateTime, Duration } from 'luxon';
 import crypto from 'node:crypto';
 import { CacheProvider } from '@maroonedsoftware/cache';
 import { httpError, unauthorizedError } from '@maroonedsoftware/errors';
+import { canCompleteSetup, canResumeSetup, hashSetupBinding } from '../setup.binding.js';
 
 /**
  * Configuration options for {@link FidoFactorService}.
@@ -75,6 +76,14 @@ export type RegisterFidoFactorOptions = {
   userName: string;
   /** Friendly display name for the user. Shown on the authenticator. */
   userDisplayName: string;
+  /**
+   * Opaque string tying the registration to the caller, such as a digest of
+   * the session token. Only its SHA-256 is cached. An open registration is
+   * resumed only for a call with the same binding (see
+   * {@link FidoFactorService.registerFidoFactor}), and completing it requires
+   * the same value.
+   */
+  binding?: string;
 };
 
 /**
@@ -165,6 +174,8 @@ type ChallengePayload = FidoPayload & {
 
 type RegistrationPayload = FidoPayload & {
   label?: string;
+  /** SHA-256 of the caller's binding. Absent on unbound registrations and on ones cached by releases that had no bindings. */
+  bindingHash?: string;
   attestationOptions: PublicKeyCredentialCreationOptions;
   attestationExpectations: ExpectedAttestationResult;
 };
@@ -211,10 +222,11 @@ type PayloadOptions =
  *    verify the signature and bump the counter; returns the verified
  *    {@link FidoFactor}.
  *
- * Both registration and challenge are idempotent: a second call for the same
- * actor (or the same `actor+factorId` pair) returns the cached payload with
- * `alreadyRegistered`/`alreadyIssued: true` so the caller can skip duplicate
- * client work.
+ * Challenges are idempotent: a second call for the same `actor+factorId` pair
+ * returns the cached payload with `alreadyIssued: true`. A registration is
+ * resumed with `alreadyRegistered: true` only for the caller that started it,
+ * identified by a `binding` or by its own `registrationId` (see
+ * {@link registerFidoFactor}); any other call supersedes it.
  *
  * Challenges are cached for {@link FidoFactorServiceOptions.timeout} so the
  * server can verify the response without holding state in memory.
@@ -282,6 +294,18 @@ export class FidoFactorService {
     await this.cache.set(actorKey, registrationId, expiration);
 
     return registrationId;
+  }
+
+  /**
+   * Drop the actor's open-registration pointer, but only while it still names
+   * `registrationId`. A newer registration started meanwhile owns the pointer,
+   * and deleting it would leave that registration unreachable by actor.
+   */
+  private async clearActorPointer(actorId: string, registrationId: string) {
+    const actorKey = this.getRegistrationKey(actorId);
+    if ((await this.cache.get(actorKey)) === registrationId) {
+      await this.cache.delete(actorKey);
+    }
   }
 
   private async lookupChallenge(challengeId: string) {
@@ -385,14 +409,20 @@ export class FidoFactorService {
    * registration with {@link createFidoFactorFromRegistration}, passing the
    * returned `registrationId` back in.
    *
-   * Idempotent: if a pending registration is already cached for this actor —
-   * or for the supplied `registrationId` — the existing payload is returned
-   * with `alreadyRegistered: true`, so callers can avoid double-prompting the
-   * authenticator.
+   * Each actor has at most one open registration. A call either resumes it,
+   * returning the cached challenge with `alreadyRegistered: true` so the
+   * authenticator is not prompted twice, or supersedes it: the open
+   * registration is deleted, so its id answers 404 at
+   * {@link createFidoFactorFromRegistration}, and a fresh challenge is issued.
    *
-   * Each actor has at most one open registration. Starting a new one deletes
-   * the actor's previous pending registration, so its id can no longer be
-   * completed and {@link createFidoFactorFromRegistration} answers 404 for it.
+   * The open registration is resumed only for the caller that started it:
+   * - with `options.binding`, when it was started with the same binding;
+   * - without one, when the caller names it by its `registrationId` and it was
+   *   started without a binding.
+   *
+   * An id-less call with no binding therefore always issues a fresh challenge,
+   * because every session of the account shares the actor and the actor alone
+   * does not say which session started the open registration.
    *
    * @param actorId        - The actor that will own the new factor.
    * @param options        - User metadata plus optional per-call relying party
@@ -403,11 +433,18 @@ export class FidoFactorService {
    *   first checks for a cached registration under this id before falling back
    *   to the actor-keyed lookup; on a cache miss it is used as the id of the
    *   freshly cached registration, which supersedes the actor's previous one.
+   *   A registration of another actor's is refused.
    * @returns `{ registrationId, attestation: { rp, user, challenge, pubKeyCredParams, timeout, attestation }, expiresAt, issuedAt, alreadyRegistered }`. `attestation.user.id` and `attestation.challenge` are base64 strings ready for the browser.
+   * @throws HTTP 400 when `registrationId` names another actor's pending registration.
    */
   async registerFidoFactor(actorId: string, options: RegisterFidoFactorOptions, registrationId?: string) {
     const existingRegistration = registrationId ? await this.lookupRegistration(registrationId) : await this.lookupRegistrationByValue(actorId);
-    if (existingRegistration) {
+    // An id names one actor's registration. Another actor's id is refused
+    // rather than answered with its challenge or overwritten with a new one.
+    if (existingRegistration && existingRegistration.actorId !== actorId) {
+      throw httpError(400).withDetails({ registrationId: 'invalid registration' });
+    }
+    if (existingRegistration && canResumeSetup(existingRegistration.bindingHash, options.binding, registrationId !== undefined)) {
       // The cached attestationOptions.user.id was an ArrayBuffer that JSON
       // stringification flattened into `{}`; rebuild the base64 id from the
       // payload's actorId, matching what the fresh-registration path returns.
@@ -437,6 +474,10 @@ export class FidoFactorService {
       registrationId,
     );
 
+    if (options.binding !== undefined) {
+      payload.bindingHash = hashSetupBinding(options.binding);
+    }
+
     registrationId = await this.cacheRegistration(actorId, payload, this.options.timeout);
 
     return {
@@ -459,8 +500,9 @@ export class FidoFactorService {
    * Complete FIDO factor registration by verifying the authenticator's
    * attestation against the cached challenge and persisting the new factor.
    *
-   * On success the cached registration entries (under both the registration id
-   * and the actor) are deleted so the challenge cannot be replayed. A
+   * On success the cached registration is deleted so the challenge cannot be
+   * replayed, and so is the actor's pointer to it, unless a newer registration
+   * has taken the pointer over in the meantime. A
    * registration superseded by a later {@link registerFidoFactor} call for the
    * same actor answers 404, like an expired one.
    *
@@ -468,15 +510,31 @@ export class FidoFactorService {
    * @param registrationId - The registration reference returned by {@link registerFidoFactor}.
    * @param credential     - The `PublicKeyCredential` returned by the browser, with
    *   `id`/`rawId` and the attestation response fields base64-encoded.
+   * @param binding        - The binding the registration was started with, if any. A
+   *   registration started without one (or cached by a release that had no
+   *   bindings) completes whatever is passed.
    * @returns The newly created {@link FidoFactor}.
    * @throws HTTP 404 when the registration has expired or does not exist.
+   * @throws HTTP 400 when `actorId` does not match the actor that started the registration,
+   *   or when the registration was started with a binding and `binding` does not match it.
    * @throws HTTP 401 (`WWW-Authenticate: Bearer error="invalid_credentials"`)
    *   when attestation verification fails. The original error is attached as the cause.
    */
-  async createFidoFactorFromRegistration(actorId: string, registrationId: string, credential: PublicKeyCredentialWithAttestation) {
+  async createFidoFactorFromRegistration(actorId: string, registrationId: string, credential: PublicKeyCredentialWithAttestation, binding?: string) {
     const payload = await this.lookupRegistration(registrationId);
     if (!payload) {
       throw httpError(404).withDetails({ registrationId: 'not found' });
+    }
+
+    // A registration belongs to the actor that started it. Without this check
+    // one account could complete another account's pending passkey setup and
+    // attach its own credential to it.
+    if (payload.actorId !== actorId) {
+      throw httpError(400).withDetails({ actorId: 'invalid actor' });
+    }
+
+    if (!canCompleteSetup(payload.bindingHash, binding)) {
+      throw httpError(400).withDetails({ binding: 'invalid binding' });
     }
 
     const id = Uint8Array.from(Buffer.from(credential.id, 'base64')).buffer;
@@ -491,7 +549,7 @@ export class FidoFactorService {
       if ((await this.cache.take(this.getRegistrationKey(registrationId))) === null) {
         throw new Error('registration already consumed');
       }
-      await this.cache.delete(this.getRegistrationKey(actorId));
+      await this.clearActorPointer(actorId, registrationId);
 
       const factor = await this.fidoFactorRepository.createFactor(actorId, {
         publicKey: result.authnrData.get('credentialPublicKeyPem'),

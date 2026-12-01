@@ -245,9 +245,17 @@ const stepUp = await sessionService.rotateSession(session.sessionToken, { acr: '
 // second call that can fail once the old session is gone, and no moment when the new session lacks it.
 const enrolled = await sessionService.rotateSession(session.sessionToken, {}, undefined, device, totpFactor);
 
+// Or, from a flow that may have a session or may not, rotate instead of updating in place.
+// Without `rotate`, an existing session gains the factor on its current token, so any copy of
+// that token gains it too.
+const proven = await sessionService.createOrUpdateSession(session.sessionToken, user.id, {}, totpFactor, undefined, device, { rotate: true });
+const provenTokens = await sessionService.issueTokenForSession(proven.sessionToken);
+
 // Revoke (logout)
 await sessionService.deleteSession(session.sessionToken);
 ```
+
+**Rotate last.** A rotation writes to the cache, and once it returns the old token is gone. Do your own fallible work first (persisting the factor, any other database writes) and rotate as the final step of the request: a database transaction that rolls back afterwards cannot undo the cache write, and would leave the caller holding a new session that records a factor the database never kept. The same goes for `createOrUpdateSession(..., { rotate: true })`.
 
 `lookupSessionFromJwt` (access tokens) and `refreshSession` (refresh tokens) both verify the token's `aud` against the audience the caller expects: the `expectedAudience` argument when given, and the `audience` configured on `AuthenticationSessionServiceOptions` otherwise. A token minted for a different audience (even with the same issuer and signing key) is rejected with a 401 and a `session.validation_failed` event with reason `audience_mismatch`, before the session is read. Leaving `audience` unset and passing no `expectedAudience` skips the check. `lookupSessionFromJwt` never accepts a refresh token as an access token (reason `refresh_token_presented`).
 
@@ -608,16 +616,18 @@ import { AuthenticatorFactorService } from '@maroonedsoftware/authentication';
 const authenticatorFactors = container.get(AuthenticatorFactorService);
 
 // Step 1: generate a secret and QR code, cache the pending registration.
-// Idempotent — `alreadyRegistered` is true when a pending registration was
-// already cached for the actor (or the supplied registrationId), in which
-// case the cached secret/uri are returned (with qrCode rebuilt from uri) so the
-// same QR code can be re-rendered without invalidating the secret the user may
-// have scanned. Each actor has at most one open registration: starting a new one
-// (for example with a new registrationId) discards the previous one, whose id
-// then answers 404 on completion.
+// `binding` ties it to this session (see "Binding a setup to a session"):
+// a repeat call with the same binding gets `alreadyRegistered: true` and the
+// cached secret/uri (qrCode rebuilt from uri), so the same QR code can be
+// re-rendered without invalidating the secret the user may have scanned.
+// Any other call supersedes the open registration, whose id then answers 404.
+const binding = sessionDigest(ctx); // any opaque per-session string
 const { registrationId, secret, uri, qrCode, expiresAt, alreadyRegistered } = await authenticatorFactors.registerAuthenticatorFactor(
   user.id,
   'Personal phone',
+  undefined, // OTP options
+  undefined, // registrationId
+  binding,
 );
 // Display qrCode (a data URL) to the user so they can scan it into their authenticator app.
 // secret is also returned for manual entry.
@@ -625,7 +635,7 @@ const { registrationId, secret, uri, qrCode, expiresAt, alreadyRegistered } = aw
 // and surfaced wherever the actor's factors are listed.
 
 // Step 2: user enters the code from their app; verify it and persist the factor
-const factor = await authenticatorFactors.createAuthenticatorFactorFromRegistration(user.id, registrationId, submittedCode);
+const factor = await authenticatorFactors.createAuthenticatorFactorFromRegistration(user.id, registrationId, submittedCode, binding);
 ```
 
 You can override OTP algorithm defaults per registration:
@@ -639,6 +649,17 @@ await authenticatorFactors.registerAuthenticatorFactor(user.id, undefined, {
   counter: 0,
 });
 ```
+
+#### Binding a setup to a session
+
+An actor has at most one open authenticator setup and one open passkey setup. Every session of the account shares the actor, so the actor alone cannot say which session started the open setup, and handing its secret (or attestation challenge) to whichever session asks would let a second session read the first one's TOTP seed. So a setup is resumed only for the caller that started it:
+
+- **With a `binding`** (an opaque string such as a digest of the session token): a call with the same binding resumes the open setup; a call with another binding, or with none, supersedes it and issues a fresh secret. Only the binding's SHA-256 is cached.
+- **Without a binding**, only a caller naming the setup by its own `registrationId` resumes it (and only a setup started without a binding). An id-less call with no binding always gets a fresh secret and `alreadyRegistered: false`.
+
+Completion takes the same binding as its last argument: `createAuthenticatorFactorFromRegistration(actorId, registrationId, code, binding)` and `createFidoFactorFromRegistration(actorId, registrationId, credential, binding)`. A setup started with a binding is refused with HTTP 400 `{ binding: 'invalid binding' }` when the binding is missing or different, before the code or attestation is checked. A setup started without one, including one cached by a release that had no bindings, completes as before.
+
+Before this, an id-less start returned the open setup's secret to any session on the account. That is no longer the default and there is no option to restore it: a flow that relied on it to re-show the QR code passes a binding instead.
 
 #### Verification (sign-in)
 
@@ -702,12 +723,14 @@ const fidoFactors = container.get(FidoFactorService);
 
 // --- Registration ---
 
-// Step 1: emit an attestation challenge to the browser. `alreadyRegistered`
-// is true when a pending registration was already cached for this actor —
+// Step 1: emit an attestation challenge to the browser. With a `binding`,
+// `alreadyRegistered` is true when this session's registration is still open:
 // reuse the same payload so back-to-back calls don't re-prompt the authenticator.
+// See "Binding a setup to a session" under authenticator factors.
 const { registrationId, attestation, alreadyRegistered } = await fidoFactors.registerFidoFactor(user.id, {
   userName: user.email,
   userDisplayName: user.name,
+  binding,
 });
 // Send `attestation` to the browser; client decodes `attestation.challenge`
 // and `attestation.user.id` from base64 to ArrayBuffers, calls
@@ -715,7 +738,7 @@ const { registrationId, attestation, alreadyRegistered } = await fidoFactors.reg
 // resulting credential back along with the `registrationId`.
 
 // Step 2: verify the attestation and persist the factor
-const factor = await fidoFactors.createFidoFactorFromRegistration(user.id, registrationId, credential);
+const factor = await fidoFactors.createFidoFactorFromRegistration(user.id, registrationId, credential, binding);
 
 // --- Authorization (sign-in) ---
 
@@ -732,7 +755,7 @@ const { challengeId, assertion, alreadyIssued } = await fidoFactors.createFidoAu
 const verifiedFactor = await fidoFactors.verifyFidoAuthorizationChallenge(challengeId, credential);
 ```
 
-Missing or expired registrations and challenges throw HTTP 404 with `{ registrationId: 'not found' }` or `{ challengeId: 'not found' }`. Failed attestations and assertions throw HTTP 401 with a `WWW-Authenticate: Bearer error="invalid_credentials"` header. When the credential id submitted at sign-in does not match a known active factor for the actor — or the credential does not belong to the factor that was scoped at issue time — `verifyFidoAuthorizationChallenge` throws HTTP 401 with `error="invalid_factor"` instead. The original `fido2-lib` error is attached as the cause and the raw inputs as internal details for logging.
+Missing or expired registrations and challenges throw HTTP 404 with `{ registrationId: 'not found' }` or `{ challengeId: 'not found' }`. A registration belongs to the actor that started it: completing it as another actor throws HTTP 400 with `{ actorId: 'invalid actor' }`, and passing another actor's `registrationId` to `registerFidoFactor` throws HTTP 400 with `{ registrationId: 'invalid registration' }` (the same holds for `registerAuthenticatorFactor`). Failed attestations and assertions throw HTTP 401 with a `WWW-Authenticate: Bearer error="invalid_credentials"` header. When the credential id submitted at sign-in does not match a known active factor for the actor — or the credential does not belong to the factor that was scoped at issue time — `verifyFidoAuthorizationChallenge` throws HTTP 401 with `error="invalid_factor"` instead. The original `fido2-lib` error is attached as the cause and the raw inputs as internal details for logging.
 
 ---
 
@@ -827,7 +850,7 @@ switch (result.kind) {
 
 - **Bind `state` to the browser.** `completeAuthorization` trusts whichever stored state record the callback's `state` names (the PKCE verifier and nonce live in that record, so they do not help). Keep the `state` returned by `beginAuthorization` in a cookie or session for that browser, and refuse a callback whose `state` that browser did not start. Otherwise an attacker can begin a `link` for their own account and send the IdP URL to a victim, whose identity then gets linked to the attacker's account. The same flow allows login CSRF on `sign-in`.
 - **Check the actor.** On `stepped-up` and `linked` results, confirm that `result.actorId` is the actor of the current session.
-- **Allow-list `redirectAfter`.** It is returned as given and never validated, so redirecting to it unchecked is an open redirect.
+- **Allow-list `redirectAfter`.** It is returned as given and never validated, so redirecting to it unchecked is an open redirect. Only its length is bounded: `beginAuthorization` refuses one longer than `maxRedirectAfterLength` on `OidcFactorServiceOptions` or `OAuth2FactorServiceOptions` (2048 by default) with a 400, since it is cached with every state record.
 
 ```typescript
 const { url, state } = await oidc.beginAuthorization({ provider: 'google', intent: 'link', actorId });
@@ -1655,20 +1678,20 @@ Abstract base class. Implement `verify(username: string, password: string): Prom
 
 ### `AuthenticationSessionService`
 
-| Method                                                                     | Returns                                                  | Description                                                                                                                                                                                                     |
-| -------------------------------------------------------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `createSession(subject, claims, factors, expiration?, device?, audience?)` | `Promise<AuthenticationSession>`                         | Create and cache a new session; `audience` binds its tokens to one resource                                                                                                                                     |
-| `updateSession(token, subject, expiration?, claims?, factor?)`             | `Promise<AuthenticationSession>`                         | Merge claims/factors; keeps `expiresAt` unless `expiration` is passed, which moves it to `now + expiration`                                                                                                     |
-| `createOrUpdateSession(token?, subject, claims, factor, expiration?)`      | `Promise<AuthenticationSession>`                         | Create or update depending on whether the token resolves                                                                                                                                                        |
-| `lookupSessionFromJwt(jwt, ignoreExpiration?, expectedAudience?)`          | `Promise<{ session, jwtPayload }>`                       | Validate an access JWT for the expected audience and retrieve its session                                                                                                                                       |
-| `getSession(token)`                                                        | `Promise<AuthenticationSession \| undefined>`            | Retrieve a session by token                                                                                                                                                                                     |
-| `getSessionsForSubject(subject)`                                           | `Promise<AuthenticationSession[]>`                       | Get all active sessions for a subject                                                                                                                                                                           |
-| `revokeAllForSubject(subject, reason?)`                                    | `Promise<number>`                                        | Revoke every active session for a subject; returns how many were revoked                                                                                                                                        |
-| `issueTokenForSession(sessionToken, accessTokenExpiresIn?)`                | `Promise<AuthenticationToken>`                           | Issue an access token AND a single-use refresh token; the lifetime overrides the access token's for this call                                                                                                   |
-| `refreshSession(refreshToken, expectedAudience?, guard?)`                  | `Promise<AuthenticationToken>`                           | Rotate the refresh token's `jti`; revokes the family on replay; `guard` can refuse                                                                                                                              |
-| `revokeByRefreshToken(refreshToken, expectedAudience?)`                    | `Promise<{ subject; sessionToken; count } \| undefined>` | End a refresh token's session family for a logout, without spending the `jti`; never throws                                                                                                                     |
-| `rotateSession(token, claimOverrides?, expiration?, device?, factor?)`     | `Promise<{ session, accessToken, refreshToken, ... }>`   | Mint a new session for a privilege change (e.g. MFA step-up or a factor enrolled); keeps the old session's `expiresAt` unless `expiration` is passed, and records `factor` on the new session in the same write |
-| `deleteSession(token, reason?)`                                            | `Promise<void>`                                          | Revoke a session                                                                                                                                                                                                |
+| Method                                                                                   | Returns                                                  | Description                                                                                                                                                                                                     |
+| ---------------------------------------------------------------------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `createSession(subject, claims, factors, expiration?, device?, audience?)`               | `Promise<AuthenticationSession>`                         | Create and cache a new session; `audience` binds its tokens to one resource                                                                                                                                     |
+| `updateSession(token, subject, expiration?, claims?, factor?)`                           | `Promise<AuthenticationSession>`                         | Merge claims/factors; keeps `expiresAt` unless `expiration` is passed, which moves it to `now + expiration`                                                                                                     |
+| `createOrUpdateSession(token?, subject, claims, factor, expiration?, device?, options?)` | `Promise<AuthenticationSession>`                         | Create, or update in place, depending on whether the token resolves. `{ rotate: true }` rotates an existing session instead, recording the factor on the new session only                                       |
+| `lookupSessionFromJwt(jwt, ignoreExpiration?, expectedAudience?)`                        | `Promise<{ session, jwtPayload }>`                       | Validate an access JWT for the expected audience and retrieve its session                                                                                                                                       |
+| `getSession(token)`                                                                      | `Promise<AuthenticationSession \| undefined>`            | Retrieve a session by token                                                                                                                                                                                     |
+| `getSessionsForSubject(subject)`                                                         | `Promise<AuthenticationSession[]>`                       | Get all active sessions for a subject                                                                                                                                                                           |
+| `revokeAllForSubject(subject, reason?)`                                                  | `Promise<number>`                                        | Revoke every active session for a subject; returns how many were revoked                                                                                                                                        |
+| `issueTokenForSession(sessionToken, accessTokenExpiresIn?)`                              | `Promise<AuthenticationToken>`                           | Issue an access token AND a single-use refresh token; the lifetime overrides the access token's for this call                                                                                                   |
+| `refreshSession(refreshToken, expectedAudience?, guard?)`                                | `Promise<AuthenticationToken>`                           | Rotate the refresh token's `jti`; revokes the family on replay; `guard` can refuse                                                                                                                              |
+| `revokeByRefreshToken(refreshToken, expectedAudience?)`                                  | `Promise<{ subject; sessionToken; count } \| undefined>` | End a refresh token's session family for a logout, without spending the `jti`; never throws                                                                                                                     |
+| `rotateSession(token, claimOverrides?, expiration?, device?, factor?)`                   | `Promise<{ session, accessToken, refreshToken, ... }>`   | Mint a new session for a privilege change (e.g. MFA step-up or a factor enrolled); keeps the old session's `expiresAt` unless `expiration` is passed, and records `factor` on the new session in the same write |
+| `deleteSession(token, reason?)`                                                          | `Promise<void>`                                          | Revoke a session                                                                                                                                                                                                |
 
 `getSessionsForSubject` and `revokeAllForSubject` find a subject's sessions through a per-subject index: a cache set (`auth_subject_sessions_{subject}`) with one member per session token. Every write to it is a single atomic `setAdd` or `setRemove`, so concurrent sign-ins, rotations and sign-outs for one subject cannot drop each other's sessions from it. Its expiry only ever grows, so it outlives the longest-lived session it holds. Entries whose session has already gone are skipped and pruned on read.
 
@@ -1894,13 +1917,13 @@ Abstract base class. Extends `FactorRepository<EmailFactor>` from the shared fac
 
 Manages TOTP/HOTP authenticator app factors. Requires an `AuthenticatorFactorServiceOptions` object with at minimum an `issuer` string.
 
-| Method                                                                     | Returns                                                                                                                 | Description                                                                                                                                                            |
-| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `registerAuthenticatorFactor(actorId, label?, options?, registrationId?)`  | `Promise<{ registrationId, secret, uri, qrCode, expiresAt: DateTime, issuedAt: DateTime, alreadyRegistered: boolean }>` | Generate a secret, QR code, and cache the pending registration (idempotent — `alreadyRegistered` is `true` on a cache hit). `label` is stored on the resulting factor. |
-| `createAuthenticatorFactorFromRegistration(actorId, registrationId, code)` | `Promise<AuthenticatorFactor>`                                                                                          | Verify the first OTP code and persist the factor                                                                                                                       |
-| `hasPendingRegistration(registrationId)`                                   | `Promise<boolean>`                                                                                                      | Check whether a registration is still cached and unexpired                                                                                                             |
-| `validateFactor(actorId, factorId, code)`                                  | `Promise<AuthenticatorFactor>`                                                                                          | Verify a TOTP/HOTP code and return the verified factor; throws HTTP 401 on failure                                                                                     |
-| `deleteFactor(actorId, factorId)`                                          | `Promise<void>`                                                                                                         | Remove a factor                                                                                                                                                        |
+| Method                                                                               | Returns                                                                                                                 | Description                                                                                                                                                                                                                                                     |
+| ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `registerAuthenticatorFactor(actorId, label?, options?, registrationId?, binding?)`  | `Promise<{ registrationId, secret, uri, qrCode, expiresAt: DateTime, issuedAt: DateTime, alreadyRegistered: boolean }>` | Generate a secret, QR code, and cache the pending registration. Resumes the open one (`alreadyRegistered: true`) only for the same `binding`, or for its own `registrationId` when unbound; otherwise supersedes it. `label` is stored on the resulting factor. |
+| `createAuthenticatorFactorFromRegistration(actorId, registrationId, code, binding?)` | `Promise<AuthenticatorFactor>`                                                                                          | Verify the first OTP code and persist the factor. A bound setup requires its `binding` (400 otherwise).                                                                                                                                                         |
+| `hasPendingRegistration(registrationId)`                                             | `Promise<boolean>`                                                                                                      | Check whether a registration is still cached and unexpired                                                                                                                                                                                                      |
+| `validateFactor(actorId, factorId, code)`                                            | `Promise<AuthenticatorFactor>`                                                                                          | Verify a TOTP/HOTP code and return the verified factor; throws HTTP 401 on failure                                                                                                                                                                              |
+| `deleteFactor(actorId, factorId)`                                                    | `Promise<void>`                                                                                                         | Remove a factor                                                                                                                                                                                                                                                 |
 
 `AuthenticatorFactorServiceOptions`:
 
@@ -1965,14 +1988,14 @@ Abstract base class. Extends `FactorRepository<PhoneFactor>` from the shared fac
 
 Manages FIDO2/WebAuthn factors. Wraps `fido2-lib` and accepts relying party identifiers per call.
 
-| Method                                                                  | Returns                                                                                                                                                                          | Description                                                                                                                                                                                                                                                                                         |
-| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `registerFidoFactor(actorId, options, registrationId?)`                 | `Promise<{ registrationId, attestation: { rp, user, challenge, pubKeyCredParams, timeout, attestation }, expiresAt: DateTime, issuedAt: DateTime, alreadyRegistered: boolean }>` | Generate an attestation challenge and cache the expectations (idempotent — `alreadyRegistered` is `true` on a cache hit). Forward `attestation` to `navigator.credentials.create`.                                                                                                                  |
-| `createFidoFactorFromRegistration(actorId, registrationId, credential)` | `Promise<FidoFactor>`                                                                                                                                                            | Verify the attestation against the cached registration and persist the factor                                                                                                                                                                                                                       |
-| `hasPendingRegistration(registrationId)`                                | `Promise<boolean>`                                                                                                                                                               | Check whether a registration is still cached and unexpired                                                                                                                                                                                                                                          |
-| `createFidoAuthorizationChallenge(actorId, factorId, options?)`         | `Promise<{ challengeId, assertion: { rpId, challenge, rawChallenge, allowCredentials, ... }, expiresAt: DateTime, issuedAt: DateTime, alreadyIssued: boolean }>`                 | Emit an assertion challenge — pass a `factorId` to scope to one factor, or `undefined` to allow any active factor (idempotent). Forward `assertion` to `navigator.credentials.get`. `rawChallenge` is the same value as `challenge` in raw `Buffer` form for callers that prefer bytes over base64. |
-| `verifyFidoAuthorizationChallenge(challengeId, credential)`             | `Promise<FidoFactor>`                                                                                                                                                            | Verify the assertion signature, bump the stored counter, and return the factor                                                                                                                                                                                                                      |
-| `hasPendingChallenge(challengeId)`                                      | `Promise<boolean>`                                                                                                                                                               | Check whether a challenge is still cached and unexpired                                                                                                                                                                                                                                             |
+| Method                                                                            | Returns                                                                                                                                                                          | Description                                                                                                                                                                                                                                                                                         |
+| --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `registerFidoFactor(actorId, options, registrationId?)`                           | `Promise<{ registrationId, attestation: { rp, user, challenge, pubKeyCredParams, timeout, attestation }, expiresAt: DateTime, issuedAt: DateTime, alreadyRegistered: boolean }>` | Generate an attestation challenge and cache the expectations. Resumes the open registration (`alreadyRegistered: true`) only for the same `options.binding`, or for its own `registrationId` when unbound; otherwise supersedes it. Forward `attestation` to `navigator.credentials.create`.        |
+| `createFidoFactorFromRegistration(actorId, registrationId, credential, binding?)` | `Promise<FidoFactor>`                                                                                                                                                            | Verify the attestation against the cached registration and persist the factor. A bound registration requires its `binding` (400 otherwise).                                                                                                                                                         |
+| `hasPendingRegistration(registrationId)`                                          | `Promise<boolean>`                                                                                                                                                               | Check whether a registration is still cached and unexpired                                                                                                                                                                                                                                          |
+| `createFidoAuthorizationChallenge(actorId, factorId, options?)`                   | `Promise<{ challengeId, assertion: { rpId, challenge, rawChallenge, allowCredentials, ... }, expiresAt: DateTime, issuedAt: DateTime, alreadyIssued: boolean }>`                 | Emit an assertion challenge — pass a `factorId` to scope to one factor, or `undefined` to allow any active factor (idempotent). Forward `assertion` to `navigator.credentials.get`. `rawChallenge` is the same value as `challenge` in raw `Buffer` form for callers that prefer bytes over base64. |
+| `verifyFidoAuthorizationChallenge(challengeId, credential)`                       | `Promise<FidoFactor>`                                                                                                                                                            | Verify the assertion signature, bump the stored counter, and return the factor                                                                                                                                                                                                                      |
+| `hasPendingChallenge(challengeId)`                                                | `Promise<boolean>`                                                                                                                                                               | Check whether a challenge is still cached and unexpired                                                                                                                                                                                                                                             |
 
 `FidoFactorServiceOptions`:
 
@@ -1988,7 +2011,7 @@ Manages FIDO2/WebAuthn factors. Wraps `fido2-lib` and accepts relying party iden
 
 `AuthorizeFidoFactorOptions`: `{ rpId?, rpOrigin? }`. Both fields fall back to the corresponding `FidoFactorServiceOptions` defaults; the `options` argument to `createFidoAuthorizationChallenge` may also be omitted entirely.
 
-`createFidoFactorFromRegistration` throws HTTP 404 with `{ registrationId: 'not found' }` when the registration has expired or does not exist, and HTTP 401 with `error="invalid_credentials"` on attestation failure. `createFidoAuthorizationChallenge` throws HTTP 404 with `{ factorId: 'not found' }` when a supplied `factorId` is unknown, or with `{ actorId: 'no factors found' }` when no `factorId` is supplied and the actor has no active factors. `verifyFidoAuthorizationChallenge` throws HTTP 404 with `{ challengeId: 'not found' }` when the challenge is missing/expired, HTTP 401 with `error="invalid_credentials"` on signature failure, and HTTP 401 with `error="invalid_factor"` when the credential is unknown, the matching factor is deactivated, or the credential does not belong to the factor that was scoped at issue time.
+`createFidoFactorFromRegistration` throws HTTP 404 with `{ registrationId: 'not found' }` when the registration has expired or does not exist, HTTP 400 with `{ actorId: 'invalid actor' }` or `{ binding: 'invalid binding' }` when the actor or binding does not match the registration, and HTTP 401 with `error="invalid_credentials"` on attestation failure. `createFidoAuthorizationChallenge` throws HTTP 404 with `{ factorId: 'not found' }` when a supplied `factorId` is unknown, or with `{ actorId: 'no factors found' }` when no `factorId` is supplied and the actor has no active factors. `verifyFidoAuthorizationChallenge` throws HTTP 404 with `{ challengeId: 'not found' }` when the challenge is missing/expired, HTTP 401 with `error="invalid_credentials"` on signature failure, and HTTP 401 with `error="invalid_factor"` when the credential is unknown, the matching factor is deactivated, or the credential does not belong to the factor that was scoped at issue time.
 
 ### `FidoFactorRepository`
 
@@ -2042,11 +2065,12 @@ Abstract class and DI token. Implement `list(): Promise<readonly OidcProviderCon
 
 `OidcFactorServiceOptions`:
 
-| Option                            | Type       | Default    | Description                                                                             |
-| --------------------------------- | ---------- | ---------- | --------------------------------------------------------------------------------------- |
-| `stateExpiration`                 | `Duration` | 10 minutes | How long a state record (the round-trip between authorize and callback) lives           |
-| `pendingAuthorizationExpiration`  | `Duration` | 30 minutes | How long a `new-user` pending authorization survives before the caller must complete it |
-| `authenticatedExchangeExpiration` | `Duration` | 2 minutes  | How long a `stashAuthenticatedExchange` entry lives before the caller must redeem it    |
+| Option                            | Type       | Default    | Description                                                                                                                                                                                       |
+| --------------------------------- | ---------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `stateExpiration`                 | `Duration` | 10 minutes | How long a state record (the round-trip between authorize and callback) lives                                                                                                                     |
+| `pendingAuthorizationExpiration`  | `Duration` | 30 minutes | How long a `new-user` pending authorization survives before the caller must complete it                                                                                                           |
+| `authenticatedExchangeExpiration` | `Duration` | 2 minutes  | How long a `stashAuthenticatedExchange` entry lives before the caller must redeem it                                                                                                              |
+| `maxRedirectAfterLength`          | `number`   | 2048       | Longest `redirectAfter` `beginAuthorization` accepts, in characters; a longer one is a 400 `{ redirectAfter }`. It is cached with every state record, anonymous starts included, so it is bounded |
 
 ### `OidcActorEmailLookup`
 
@@ -2106,7 +2130,7 @@ Mirrors `OidcFactorService`'s public surface. Same method names, same result sha
 | `refreshAccessToken(actorId, factorId)`                              | `Promise<{ accessToken; expiresAt?: DateTime; scopes?; idToken? }>` | Rotate the access token via the adapter's `refreshAccessToken`; throws HTTP 400 when the adapter doesn't implement it |
 | `hasPendingAuthorization(authorizationId)`                           | `Promise<boolean>`                                                  | Check whether a pending authorization is still cached                                                                 |
 
-`OAuth2FactorServiceOptions`: same shape as `OidcFactorServiceOptions` (`stateExpiration` 10 min, `pendingAuthorizationExpiration` 30 min by default).
+`OAuth2FactorServiceOptions`: `stateExpiration` (10 min), `pendingAuthorizationExpiration` (30 min) and `maxRedirectAfterLength` (2048 characters) by default, as on `OidcFactorServiceOptions`. A longer `redirectAfter` is refused by `beginAuthorization` with a 400 `{ redirectAfter }` before anything is cached.
 
 ### `OAuth2ActorEmailLookup`
 

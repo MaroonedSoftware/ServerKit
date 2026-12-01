@@ -145,6 +145,44 @@ describe('OAuth2FactorService', () => {
       });
     });
 
+    it('refuses a redirectAfter over the default 2048 characters before caching anything', async () => {
+      const redirectAfter = `/${'a'.repeat(2048)}`;
+
+      await expect(service.beginAuthorization({ provider: 'github', intent: 'sign-in', redirectAfter })).rejects.toMatchObject({
+        statusCode: 400,
+        details: { redirectAfter: 'must be at most 2048 characters' },
+      });
+      expect(cache._store.size).toBe(0);
+      expect(providerConfig.client.createAuthorizationURL).not.toHaveBeenCalled();
+    });
+
+    it('accepts a redirectAfter of exactly the limit and stores it', async () => {
+      const redirectAfter = `/${'a'.repeat(2047)}`;
+
+      const result = await service.beginAuthorization({ provider: 'github', intent: 'sign-in', redirectAfter });
+
+      expect(JSON.parse(cache._store.get(`oauth2_state_${result.state}`)!).redirectAfter).toBe(redirectAfter);
+    });
+
+    it('applies a configured maxRedirectAfterLength', async () => {
+      const limited = new OAuth2FactorService(
+        new OAuth2FactorServiceOptions(undefined, undefined, 16),
+        new OAuth2ProviderRegistry(new OAuth2ProviderRegistryConfig([providerConfig])),
+        repo,
+        emailLookup,
+        cache,
+        encryption,
+        makeLogger(),
+        makePolicyService(),
+      );
+
+      await expect(limited.beginAuthorization({ provider: 'github', intent: 'sign-in', redirectAfter: '/account/security' })).rejects.toMatchObject({
+        statusCode: 400,
+        details: { redirectAfter: 'must be at most 16 characters' },
+      });
+      await expect(limited.beginAuthorization({ provider: 'github', intent: 'sign-in', redirectAfter: '/welcome' })).resolves.toBeDefined();
+    });
+
     it('throws 404 for an unknown provider', async () => {
       await expect(service.beginAuthorization({ provider: 'nope', intent: 'sign-in' })).rejects.toMatchObject({
         statusCode: 404,

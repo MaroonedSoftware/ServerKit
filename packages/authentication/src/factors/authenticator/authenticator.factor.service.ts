@@ -8,6 +8,7 @@ import { EncryptionProvider } from '@maroonedsoftware/encryption';
 import { DateTime, Duration } from 'luxon';
 import { CacheProvider } from '@maroonedsoftware/cache';
 import crypto from 'node:crypto';
+import { canCompleteSetup, canResumeSetup, hashSetupBinding } from '../setup.binding.js';
 
 /** Default number of failed validation attempts allowed within the window before further attempts are blocked. */
 const DEFAULT_MAX_VALIDATION_ATTEMPTS = 5;
@@ -54,6 +55,11 @@ type RegistrationPayload = {
   issuedAt: number;
   otpOptions: OtpOptions;
   uri: string;
+  /**
+   * SHA-256 of the caller's binding, when the setup was started with one. Absent
+   * on unbound setups and on setups cached by releases that had no bindings.
+   */
+  bindingHash?: string;
   /**
    * Written by earlier releases, which cached the QR code PNG alongside the URI.
    * No longer written or read: the QR code is rebuilt from {@link uri} on demand.
@@ -122,6 +128,18 @@ export class AuthenticatorFactorService {
     return registrationId;
   }
 
+  /**
+   * Drop the actor's open-registration pointer, but only while it still names
+   * `registrationId`. A newer registration started meanwhile owns the pointer,
+   * and deleting it would leave that registration unreachable by actor.
+   */
+  private async clearActorPointer(actorId: string, registrationId: string) {
+    const actorKey = this.getRegistrationKey(actorId);
+    if ((await this.cache.get(actorKey)) === registrationId) {
+      await this.cache.delete(actorKey);
+    }
+  }
+
   private async lookupRegistration(registrationId: string) {
     const response = await this.cache.get(this.getRegistrationKey(registrationId));
 
@@ -140,18 +158,23 @@ export class AuthenticatorFactorService {
    * Display the QR code to the user so they can scan it into their authenticator app,
    * then call {@link createAuthenticatorFactorFromRegistration} with the code they enter.
    *
-   * Idempotent: if a pending registration is already cached (by `registrationId`
-   * when supplied, otherwise by `actorId`) the cached secret and URI are
-   * returned, with the QR code rebuilt from the URI, and `alreadyRegistered` is
-   * set to `true`. This lets callers re-render the same QR code on repeat visits
-   * to the registration screen without invalidating the secret the user may
-   * already have scanned.
+   * Each actor has at most one open registration. A call either resumes it,
+   * returning the cached secret and URI (with the QR code rebuilt from the URI)
+   * and `alreadyRegistered: true`, or supersedes it: the open registration is
+   * deleted, so its id answers 404 at {@link createAuthenticatorFactorFromRegistration},
+   * and a fresh secret is issued with `alreadyRegistered: false`.
    *
-   * Each actor has at most one open registration. Starting a new one (a
-   * `registrationId` that is not cached, or none when the actor has no open
-   * registration) deletes the actor's previous pending registration, so its id
-   * can no longer be completed and {@link createAuthenticatorFactorFromRegistration}
-   * answers 404 for it.
+   * The open registration is resumed only for the caller that started it:
+   * - with a `binding`, when the registration was started with the same binding;
+   * - without one, when the caller names it by its `registrationId` and it was
+   *   started without a binding.
+   *
+   * An id-less call with no binding therefore always issues a fresh secret. The
+   * actor alone does not identify the caller, since every session of the
+   * account shares it, so returning the open secret on the actor's say-so would
+   * hand one session's secret to another. Pass a binding (for example a digest
+   * of the session token) to let the same session re-render the same QR code on
+   * repeat visits without invalidating the secret the user may have scanned.
    *
    * @param actorId        - The actor registering the factor.
    * @param label          - Optional human-readable label for the factor (e.g.
@@ -163,15 +186,25 @@ export class AuthenticatorFactorService {
    *   first checks for a cached registration under this id before falling back
    *   to the actor-keyed lookup; on a cache miss it is also used as the id of
    *   the freshly cached registration, which supersedes the actor's previous one.
+   *   A registration of another actor's is refused.
+   * @param binding        - Optional opaque string tying the registration to the
+   *   caller, such as a digest of the session token. Only its SHA-256 is cached.
+   *   Pass the same value to {@link createAuthenticatorFactorFromRegistration}.
    * @returns `{ registrationId, secret, uri, qrCode, expiresAt, issuedAt, alreadyRegistered }` —
    *   the registration reference, the raw secret (for manual entry), the
    *   provisioning URI, the QR code as a data URL, when the registration
    *   expires and was originally issued (both as Luxon `DateTime`s), and
    *   whether this call hit a previously-cached pending registration.
+   * @throws HTTP 400 when `registrationId` names another actor's pending registration.
    */
-  async registerAuthenticatorFactor(actorId: string, label?: string, options?: OtpOptions, registrationId?: string) {
+  async registerAuthenticatorFactor(actorId: string, label?: string, options?: OtpOptions, registrationId?: string, binding?: string) {
     const existingRegistration = registrationId ? await this.lookupRegistration(registrationId) : await this.lookupRegistrationByActorId(actorId);
-    if (existingRegistration) {
+    // An id names one actor's registration. Another actor's id is refused
+    // rather than answered with its secret or overwritten with a new one.
+    if (existingRegistration && existingRegistration.actorId !== actorId) {
+      throw httpError(400).withDetails({ registrationId: 'invalid registration' });
+    }
+    if (existingRegistration && canResumeSetup(existingRegistration.bindingHash, binding, registrationId !== undefined)) {
       return {
         registrationId: existingRegistration.id,
         secret: this.encryptionProvider.decrypt(existingRegistration.secretHash),
@@ -205,6 +238,7 @@ export class AuthenticatorFactorService {
       issuedAt: issuedAt.toUnixInteger(),
       otpOptions,
       uri,
+      ...(binding === undefined ? {} : { bindingHash: hashSetupBinding(binding) }),
     } as RegistrationPayload;
 
     registrationId = await this.cacheRegistration(payload, this.options.registrationExpiration);
@@ -227,24 +261,31 @@ export class AuthenticatorFactorService {
    * Complete authenticator factor registration by verifying the first TOTP code
    * and persisting the factor.
    *
-   * On success the cached registration entries (under both the registration id
-   * and the actor id) are deleted so the secret cannot be replayed.
+   * On success the cached registration is deleted so the secret cannot be
+   * replayed, and so is the actor's pointer to it, unless a newer registration
+   * has taken the pointer over in the meantime.
    *
    * A registration superseded by a later {@link registerAuthenticatorFactor}
    * call for the same actor is gone from the cache and answers 404, like an
    * expired one. Registrations cached by earlier releases, which also stored
    * the QR code, still complete.
    *
+   * A registration started with a `binding` completes only with the same
+   * binding. One started without a binding, including one cached by a release
+   * that had no bindings, completes whatever `binding` is passed.
+   *
    * @param actorId        - The actor completing the registration (must match the
    *   actor that initiated it).
    * @param registrationId - The registration reference from {@link registerAuthenticatorFactor}.
    * @param code           - The current TOTP code from the user's authenticator app.
+   * @param binding        - The binding the registration was started with, if any.
    * @returns The newly persisted {@link AuthenticatorFactor}.
    * @throws HTTP 404 when the registration has expired or does not exist.
-   * @throws HTTP 400 when `actorId` does not match the registration.
+   * @throws HTTP 400 when `actorId` does not match the registration, or when the
+   *   registration was started with a binding and `binding` does not match it.
    * @throws HTTP 401 when the code is invalid.
    */
-  async createAuthenticatorFactorFromRegistration(actorId: string, registrationId: string, code: string) {
+  async createAuthenticatorFactorFromRegistration(actorId: string, registrationId: string, code: string, binding?: string) {
     const payload = await this.lookupRegistration(registrationId);
     if (!payload) {
       throw httpError(404).withDetails({ registrationId: 'not found' });
@@ -252,6 +293,12 @@ export class AuthenticatorFactorService {
 
     if (payload.actorId !== actorId) {
       throw httpError(400).withDetails({ actorId: 'invalid actor' });
+    }
+
+    // Checked before the code, so a caller without the binding learns nothing
+    // about whether a code would have been accepted.
+    if (!canCompleteSetup(payload.bindingHash, binding)) {
+      throw httpError(400).withDetails({ binding: 'invalid binding' });
     }
 
     const secret = this.encryptionProvider.decrypt(payload.secretHash);
@@ -267,7 +314,7 @@ export class AuthenticatorFactorService {
     });
 
     await this.cache.delete(this.getRegistrationKey(registrationId));
-    await this.cache.delete(this.getRegistrationKey(payload.actorId));
+    await this.clearActorPointer(payload.actorId, registrationId);
 
     // `privilege`: a new second factor raises the assurance every future session
     // can reach.
