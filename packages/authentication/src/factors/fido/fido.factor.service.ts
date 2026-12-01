@@ -268,8 +268,18 @@ export class FidoFactorService {
 
     payload.id = registrationId;
 
+    // One open registration per actor: the one the actor pointer names is
+    // superseded by this one, so drop it rather than leave it cached until it
+    // expires. Without this, a caller that supplies a fresh id on every call
+    // grows the cache by one registration per call.
+    const actorKey = this.getRegistrationKey(actorId);
+    const previousId = await this.cache.get(actorKey);
+    if (previousId && previousId !== registrationId) {
+      await this.cache.delete(this.getRegistrationKey(previousId));
+    }
+
     await this.cache.set(this.getRegistrationKey(registrationId), JSON.stringify(payload), expiration);
-    await this.cache.set(this.getRegistrationKey(actorId), registrationId, expiration);
+    await this.cache.set(actorKey, registrationId, expiration);
 
     return registrationId;
   }
@@ -380,6 +390,10 @@ export class FidoFactorService {
    * with `alreadyRegistered: true`, so callers can avoid double-prompting the
    * authenticator.
    *
+   * Each actor has at most one open registration. Starting a new one deletes
+   * the actor's previous pending registration, so its id can no longer be
+   * completed and {@link createFidoFactorFromRegistration} answers 404 for it.
+   *
    * @param actorId        - The actor that will own the new factor.
    * @param options        - User metadata plus optional per-call relying party
    *   overrides. `userName` and `userDisplayName` are required; `rpId` /
@@ -388,7 +402,7 @@ export class FidoFactorService {
    * @param registrationId - Optional caller-supplied id. When set, the method
    *   first checks for a cached registration under this id before falling back
    *   to the actor-keyed lookup; on a cache miss it is used as the id of the
-   *   freshly cached registration.
+   *   freshly cached registration, which supersedes the actor's previous one.
    * @returns `{ registrationId, attestation: { rp, user, challenge, pubKeyCredParams, timeout, attestation }, expiresAt, issuedAt, alreadyRegistered }`. `attestation.user.id` and `attestation.challenge` are base64 strings ready for the browser.
    */
   async registerFidoFactor(actorId: string, options: RegisterFidoFactorOptions, registrationId?: string) {
@@ -446,7 +460,9 @@ export class FidoFactorService {
    * attestation against the cached challenge and persisting the new factor.
    *
    * On success the cached registration entries (under both the registration id
-   * and the actor) are deleted so the challenge cannot be replayed.
+   * and the actor) are deleted so the challenge cannot be replayed. A
+   * registration superseded by a later {@link registerFidoFactor} call for the
+   * same actor answers 404, like an expired one.
    *
    * @param actorId        - The actor to attach the factor to.
    * @param registrationId - The registration reference returned by {@link registerFidoFactor}.

@@ -341,6 +341,47 @@ describe('FidoFactorService', () => {
     });
   });
 
+  describe('one open registration per actor', () => {
+    it('leaves only the newest registration cached when each call supplies a new id', async () => {
+      await service.registerFidoFactor('actor-1', makeRegisterOptions(), 'reg-a');
+      await service.registerFidoFactor('actor-1', makeRegisterOptions(), 'reg-b');
+      await service.registerFidoFactor('actor-1', makeRegisterOptions(), 'reg-c');
+
+      expect(await service.hasPendingRegistration('reg-a')).toBe(false);
+      expect(await service.hasPendingRegistration('reg-b')).toBe(false);
+      expect(await service.hasPendingRegistration('reg-c')).toBe(true);
+      expect([...cache._store.keys()].filter(key => key.startsWith('fido_factor_registration_')).sort()).toEqual([
+        'fido_factor_registration_actor-1',
+        'fido_factor_registration_reg-c',
+      ]);
+    });
+
+    it('still returns the open registration when called again with its id', async () => {
+      const first = await service.registerFidoFactor('actor-1', makeRegisterOptions(), 'reg-a');
+      const again = await service.registerFidoFactor('actor-1', makeRegisterOptions(), 'reg-a');
+
+      expect(again).toMatchObject({ registrationId: 'reg-a', alreadyRegistered: true });
+      expect(again.attestation.challenge).toBe(first.attestation.challenge);
+    });
+
+    it('answers 404 when a superseded registration is completed', async () => {
+      const superseded = await service.registerFidoFactor('actor-1', makeRegisterOptions(), 'reg-a');
+      await service.registerFidoFactor('actor-1', makeRegisterOptions(), 'reg-b');
+
+      const credential = buildAttestationCredential({
+        authenticator: createAuthenticator(),
+        rpId: RP_ID,
+        origin: RP_ORIGIN,
+        challenge: superseded.attestation.challenge,
+      });
+
+      await expect(service.createFidoFactorFromRegistration('actor-1', 'reg-a', credential)).rejects.toMatchObject({
+        statusCode: 404,
+        details: { registrationId: 'not found' },
+      });
+    });
+  });
+
   describe('createFidoFactorFromRegistration', () => {
     it('throws 404 when the registration does not exist', async () => {
       const authenticator = createAuthenticator();
