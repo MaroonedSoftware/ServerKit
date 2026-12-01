@@ -1333,6 +1333,56 @@ describe('AuthenticationSessionService', () => {
       await expect(svc.rotateSession('missing-token')).rejects.toMatchObject({ statusCode: 401 });
     });
 
+    it('records the factor it is given on the rotated session, in the one write that creates it', async () => {
+      const harness = makeLiveHarness();
+      const svc = new AuthenticationSessionService(makeOptions(), harness.cache, harness.jwtProvider);
+      const old = await svc.createSession('user-1', { acr: 'low' }, makeFactor());
+      vi.mocked(harness.cache.update).mockClear();
+
+      const totp = makeFactor({ method: 'authenticator', methodId: 'totp-1', kind: 'possession', authenticatedAt: DateTime.fromSeconds(1700000500) });
+      const rotated = await svc.rotateSession(old.sessionToken, { acr: 'high' }, undefined, undefined, totp);
+
+      expect(rotated.session.factors.map(f => f.methodId)).toEqual(['pw-1', 'totp-1']);
+      const stored = JSON.parse(harness.store.get(`auth_session_${rotated.session.sessionToken}`) as string);
+      expect(stored.factors.map((f: { methodId: string }) => f.methodId)).toEqual(['pw-1', 'totp-1']);
+      // No follow-up write: the factor arrived with the session.
+      expect(harness.cache.update).not.toHaveBeenCalled();
+    });
+
+    it('re-stamps a factor the session already holds rather than adding it twice', async () => {
+      const harness = makeLiveHarness();
+      const svc = new AuthenticationSessionService(makeOptions(), harness.cache, harness.jwtProvider);
+      const old = await svc.createSession('user-1', {}, makeFactor());
+
+      const again = makeFactor({ authenticatedAt: DateTime.fromSeconds(1700000900) });
+      const rotated = await svc.rotateSession(old.sessionToken, {}, undefined, undefined, again);
+
+      expect(rotated.session.factors).toHaveLength(1);
+      expect(rotated.session.factors[0]!.authenticatedAt.toUnixInteger()).toBe(1700000900);
+    });
+
+    it('puts the old session back without the factor when the rotation fails', async () => {
+      const harness = makeLiveHarness();
+      const svc = new AuthenticationSessionService(makeOptions(), harness.cache, harness.jwtProvider);
+      const old = await svc.createSession('user-1', {}, makeFactor());
+
+      const set = vi.mocked(harness.cache.set).getMockImplementation()!;
+      let failed = false;
+      vi.mocked(harness.cache.set).mockImplementation(async (key, value, ttl) => {
+        if (!failed && key.startsWith('auth_session_') && key !== `auth_session_${old.sessionToken}` && !key.startsWith('auth_session_subject_')) {
+          failed = true;
+          throw new Error('cache unavailable');
+        }
+        return set(key, value, ttl);
+      });
+
+      const totp = makeFactor({ method: 'authenticator', methodId: 'totp-1', kind: 'possession' });
+      await expect(svc.rotateSession(old.sessionToken, {}, undefined, undefined, totp)).rejects.toThrow('cache unavailable');
+
+      const restored = await svc.getSession(old.sessionToken);
+      expect(restored?.factors.map(f => f.methodId)).toEqual(['pw-1']);
+    });
+
     it('releases the successor slot when a rotation fails before it takes effect', async () => {
       const harness = makeLiveHarness();
       const svc = new AuthenticationSessionService(makeOptions(), harness.cache, harness.jwtProvider);

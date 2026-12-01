@@ -290,6 +290,21 @@ export class AuthenticationSessionService {
   }
 
   /**
+   * Record `factor` on `factors`: re-stamp the entry with its `methodId` when there is one, add it
+   * otherwise. Shared by {@link AuthenticationSessionService.updateSession} and
+   * {@link AuthenticationSessionService.rotateSession} so the two cannot disagree on what adding a
+   * factor means.
+   */
+  private upsertFactor(factors: AuthenticationSessionFactor[], factor: AuthenticationSessionFactor) {
+    const found = factors.find(x => x.methodId === factor.methodId);
+    if (found) {
+      found.authenticatedAt = factor.authenticatedAt;
+    } else {
+      factors.push(factor);
+    }
+  }
+
+  /**
    * How long `session` has left before its `expiresAt`, as the cache TTL to
    * write it with. Throws 401 when that is nothing: an expired session must not
    * be written back, which a TTL of zero or less would do or fail on.
@@ -502,12 +517,7 @@ export class AuthenticationSessionService {
     }
 
     if (factor) {
-      const found = session.factors.find(x => x.methodId === factor.methodId);
-      if (found) {
-        found.authenticatedAt = factor.authenticatedAt;
-      } else {
-        session.factors.push(factor);
-      }
+      this.upsertFactor(session.factors, factor);
     }
 
     const now = DateTime.utc();
@@ -797,12 +807,24 @@ export class AuthenticationSessionService {
    * @param claimOverrides  - Claims to deep-merge into the rotated session.
    * @param expiration      - When given, the rotated session expires at
    *   `now + expiration` instead. Omitted, it keeps the old session's `expiresAt`.
+   * @param device          - Where the request came from. Omitted, the rotated session keeps the
+   *   old one's device.
+   * @param factor          - The factor just verified (the step-up's second factor, or one just
+   *   enrolled), recorded on the rotated session as `updateSession` would record it. It goes into
+   *   the same write that creates the session, so there is no moment when the new session exists
+   *   without it and no second call that can fail after the old session is gone.
    * @returns The new session and a fresh access/refresh token pair bound to it.
    * @throws 401 when the source session does not exist or has expired, another rotation of it
    *   already succeeded (concurrent rotations of one session succeed once), or
    *   its family was revoked for theft while the rotation ran.
    */
-  async rotateSession(sessionToken: string, claimOverrides: Record<string, unknown> = {}, expiration?: Duration, device?: SessionDevice) {
+  async rotateSession(
+    sessionToken: string,
+    claimOverrides: Record<string, unknown> = {},
+    expiration?: Duration,
+    device?: SessionDevice,
+    factor?: AuthenticationSessionFactor,
+  ) {
     // Consume the old session up front, atomically, so two concurrent rotations
     // of one session cannot both mint an elevated replacement.
     const raw = await this.cache.take(this.getSessionKey(sessionToken));
@@ -834,7 +856,8 @@ export class AuthenticationSessionService {
       issuedAt: now,
       expiresAt,
       lastAccessedAt: now,
-      factors: oldSession.factors,
+      // Copied, so recording `factor` below never touches the old session's own entries.
+      factors: oldSession.factors.map(item => ({ ...item })),
       claims: deepmerge(oldSession.claims, claimOverrides) as Record<string, unknown>,
       familyId,
       // Carried forward unless the caller re-stamps it. A step-up happens on a
@@ -844,6 +867,9 @@ export class AuthenticationSessionService {
       // A rotation must not widen where the session's tokens are accepted.
       ...(oldSession.audience === undefined ? {} : { audience: oldSession.audience }),
     };
+    if (factor) {
+      this.upsertFactor(newSession.factors, factor);
+    }
 
     // An old session past its expiry is gone, not rotatable. Nothing has been
     // written yet, so there is nothing to put back.
