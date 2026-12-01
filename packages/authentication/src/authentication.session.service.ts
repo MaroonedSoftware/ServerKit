@@ -76,6 +76,20 @@ const audienceMatches = (actual: string | string[] | undefined, expected: string
 };
 
 /**
+ * Per-call options for {@link AuthenticationSessionService.createOrUpdateSession}.
+ */
+export type CreateOrUpdateSessionOptions = {
+  /**
+   * When the session exists, rotate it instead of updating it in place: the
+   * factor and claims go onto a new session with a new `sessionToken`, and the
+   * old token stops working. Uses {@link AuthenticationSessionService.rotateSession},
+   * so concurrent rotations of one session succeed once and the family's theft
+   * detection carries forward. Has no effect when a session is created.
+   */
+  rotate?: boolean;
+};
+
+/**
  * Configuration options for {@link AuthenticationSessionService}.
  */
 @Injectable()
@@ -547,14 +561,30 @@ export class AuthenticationSessionService {
    * Create a new session or update an existing one, depending on whether a valid
    * `sessionToken` is provided and resolves to a cached session.
    *
+   * By default an existing session is updated in place, so its token, and any
+   * copy of it, gains the factor. When the factor raises what the session may do
+   * (a second factor verified, a factor just enrolled), pass `{ rotate: true }`:
+   * the factor is recorded on a new session in the same write that creates it,
+   * and the old token stops working. Rotate as the last step of the request,
+   * after any database work of your own that can still fail, because a rollback
+   * cannot undo the cache write and the old token is gone once it returns.
+   *
    * @param sessionToken - Optional existing session token. If provided and the session
-   *   still exists in cache, the session is updated; otherwise a new session is created.
-   * @param subject      - Subject identifier for the session.
+   *   still exists in cache, the session is updated (or rotated); otherwise a new session is created.
+   * @param subject      - Subject identifier for the session. An existing session with
+   *   another subject is refused with a 401 and left untouched.
    * @param claims       - Claims to set or merge.
    * @param factor       - Factor to record on the session.
    * @param expiration   - Lifetime of a created session. For an existing one, moves its
    *   `expiresAt` to `now + expiration`; omitted, it keeps the expiry it has.
-   * @returns The created or updated {@link AuthenticationSession}.
+   * @param device       - Where the request came from. Recorded on a created session only:
+   *   an updated or rotated session keeps the device it began on.
+   * @param options      - `rotate` an existing session instead of updating it in place.
+   * @returns The created, updated, or rotated {@link AuthenticationSession}. After a
+   *   rotation its `sessionToken` is the new one; issue tokens for it with
+   *   {@link AuthenticationSessionService.issueTokenForSession} as for any other.
+   * @throws 401 when the existing session's subject does not match, or (with `rotate`)
+   *   when another rotation of it already succeeded.
    */
   async createOrUpdateSession(
     sessionToken: string | undefined,
@@ -563,6 +593,7 @@ export class AuthenticationSessionService {
     factor: AuthenticationSessionFactor,
     expiration?: Duration,
     device?: SessionDevice,
+    options: CreateOrUpdateSessionOptions = {},
   ) {
     if (sessionToken) {
       const session = await this.getSession(sessionToken);
@@ -571,7 +602,17 @@ export class AuthenticationSessionService {
         // Only the create arm takes the device: updating a live session must not
         // rewrite where it began, and this arm is reached when the caller already
         // had one.
-        return await this.updateSession(sessionToken, subject, expiration, claims, factor);
+        if (!options.rotate) {
+          return await this.updateSession(sessionToken, subject, expiration, claims, factor);
+        }
+
+        // Checked before the rotation, which consumes the old session up front.
+        if (session.subject !== subject) {
+          throw unauthorizedError('Bearer error="invalid_token"').withInternalDetails({
+            message: `Session subject ${session.subject} does not match ${subject}`,
+          });
+        }
+        return await this.rotateWithoutTokens(sessionToken, claims, expiration, undefined, factor);
       }
     }
 
@@ -825,6 +866,23 @@ export class AuthenticationSessionService {
     device?: SessionDevice,
     factor?: AuthenticationSessionFactor,
   ) {
+    const newSession = await this.rotateWithoutTokens(sessionToken, claimOverrides, expiration, device, factor);
+    const tokens = await this.issueTokensForLoadedSession(newSession);
+    return { session: newSession, ...tokens };
+  }
+
+  /**
+   * The rotation behind {@link rotateSession}, without minting tokens, so
+   * {@link createOrUpdateSession} can rotate and leave token issue to its caller.
+   * Records the `session.rotated` audit event.
+   */
+  private async rotateWithoutTokens(
+    sessionToken: string,
+    claimOverrides: Record<string, unknown>,
+    expiration: Duration | undefined,
+    device: SessionDevice | undefined,
+    factor: AuthenticationSessionFactor | undefined,
+  ) {
     // Consume the old session up front, atomically, so two concurrent rotations
     // of one session cannot both mint an elevated replacement.
     const raw = await this.cache.take(this.getSessionKey(sessionToken));
@@ -922,8 +980,6 @@ export class AuthenticationSessionService {
     }
     await this.removeSubjectSession(oldSession.subject, sessionToken);
 
-    const tokens = await this.issueTokensForLoadedSession(newSession);
-
     // One event, not the created/revoked pair the hooks fire: a consumer should
     // not have to correlate two records to see that one session replaced another.
     await this.audit.record({
@@ -934,7 +990,7 @@ export class AuthenticationSessionService {
       data: { ...this.auditSessionData(newSession), previousSessionToken: sessionToken },
     });
 
-    return { session: newSession, ...tokens };
+    return newSession;
   }
 
   /**
