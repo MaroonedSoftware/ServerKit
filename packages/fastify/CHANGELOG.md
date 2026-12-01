@@ -1,5 +1,12 @@
 # @maroonedsoftware/fastify
 
+## 0.4.17
+
+### Patch Changes
+
+- Updated dependencies [8153a7a]
+  - @maroonedsoftware/authentication@6.10.1
+
 ## 0.4.16
 
 ### Patch Changes
