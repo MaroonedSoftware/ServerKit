@@ -94,6 +94,7 @@ by area; type aliases for provider-specific payload shapes are grouped rather th
 | `#issueTokenForSession`                                        | method | `(sessionToken, accessTokenExpiresIn?: Duration) => Promise<AuthenticationToken>`                                                    | The lifetime overrides the access token's for this one call, for a holder that never refreshes.                                                                                                                              |
 | `#rotateSession`                                               | method | `(sessionToken, claimOverrides?, expiration?)`                                                                                       | For privilege changes. Carries `familyId` forward and links the new session as the old one's successor; concurrent rotations of one session succeed once. Keeps the old session's `expiresAt` unless `expiration` is passed. |
 | `#refreshSession`                                              | method | `(refreshToken, expectedAudience?, guard?) => Promise<AuthenticationToken>`                                                          | Rotation with replay detection. `guard` runs after the `jti` is claimed. Inside `refreshReuseGrace` a reuse gets the first exchange's pair back.                                                                             |
+| `#revokeByRefreshToken`                                        | method | `(refreshToken, expectedAudience?) => Promise<{ subject; sessionToken; count } \| undefined>`                                        | Logout without a live access token. Verifies like `refreshSession` without claiming the `jti`, revokes the family with reason `'logout'`, only for the token's `sub`. Never throws; `undefined` when nothing was revoked.    |
 
 ### Factors
 
@@ -471,6 +472,9 @@ checks belong to the app:
 - Bind a refresh to more than possession with `refreshSession`'s `guard`, not by looking the session
   up first: `lookupSessionFromJwt` refuses refresh tokens, and the guard runs after the `jti` is
   claimed, so a refusal spends the token.
+- End a session from its refresh token with `revokeByRefreshToken`, not `refreshSession`: a
+  refresh spends the `jti` and mints a pair the logout then has to throw away, and it throws on
+  every failure a logout should ignore.
 
 ## Gotchas
 

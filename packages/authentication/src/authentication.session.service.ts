@@ -1019,6 +1019,65 @@ export class AuthenticationSessionService {
   }
 
   /**
+   * End the session a refresh token belongs to, and every session rotated from
+   * it, without exchanging the token. For a logout that holds the refresh token
+   * but no live access token, such as an app whose access token has already
+   * expired.
+   *
+   * The token is verified the way {@link AuthenticationSessionService.refreshSession}
+   * verifies it (signature, issuer, expiry, `kind`, and audience), but its `jti`
+   * is neither claimed nor rotated. A token already spent by a refresh still ends
+   * its family, so a client one rotation behind can sign out. Only sessions whose
+   * subject is the token's `sub` are revoked, each with reason `'logout'`; the
+   * family is then marked revoked, so a rotation in flight cannot carry it on and
+   * a reuse inside `refreshReuseGrace` cannot hand its tokens back.
+   *
+   * Never throws for a token it cannot act on. An expired, malformed, or
+   * wrong-audience token, or one whose sessions are already gone or belong to
+   * another subject, returns `undefined` and changes nothing, so a logout
+   * endpoint can always answer 204.
+   *
+   * @param refreshToken     - The compact refresh JWT the client holds.
+   * @param expectedAudience - The audience this endpoint accepts. Defaults to
+   *   {@link AuthenticationSessionServiceOptions.audience}.
+   * @returns The subject, the session the token was issued for, and how many
+   *   sessions were revoked, or `undefined` when nothing was revoked.
+   */
+  async revokeByRefreshToken(
+    refreshToken: string,
+    expectedAudience?: string | string[],
+  ): Promise<{ subject: string; sessionToken: string; count: number } | undefined> {
+    const decoded = this.jwtProvider.decode(refreshToken, this.options.issuer, undefined, false) as
+      (RefreshTokenPayload & { aud?: string | string[]; sub?: string }) | undefined;
+    if (!decoded || decoded.kind !== 'refresh' || !decoded.jti || !decoded.familyId || !decoded.sessionToken || !decoded.sub) {
+      await this.auditValidationFailed('refresh_token_invalid');
+      return undefined;
+    }
+
+    try {
+      await this.assertAudience(decoded, expectedAudience);
+    } catch {
+      return undefined;
+    }
+
+    const { familyId, sessionToken, sub: subject } = decoded;
+
+    // Look before marking anything: a token whose family holds no live session
+    // of its own subject must leave the cache as it found it.
+    const reachable = await this.walkFamily(familyId, sessionToken);
+    const sessions = await Promise.all(reachable.map(token => this.getSession(token)));
+    if (!sessions.some(session => session?.subject === subject)) {
+      const other = sessions.find(session => session !== undefined);
+      if (other) await this.auditValidationFailed('subject_mismatch', sessionToken, other.subject);
+      return undefined;
+    }
+
+    const count = await this.revokeFamily(familyId, sessionToken, 'logout', subject);
+    if (count === 0) return undefined;
+    return { subject, sessionToken, count };
+  }
+
+  /**
    * The token pair to answer a reuse of `jti` with, when `refreshReuseGrace` is
    * set and the reuse falls inside it; `undefined` means treat it as a replay.
    *
@@ -1104,17 +1163,49 @@ export class AuthenticationSessionService {
    * Sessions before it in the chain were already deleted by the rotations that
    * replaced them.
    *
+   * @param reason  - Recorded on each revoked session. `'theft'` for a replay,
+   *   `'logout'` for {@link AuthenticationSessionService.revokeByRefreshToken}.
+   * @param subject - When set, only sessions of this subject are revoked; any
+   *   other session the walk reaches is left alone.
    * @returns How many sessions were revoked, so the caller can record the
    *   aggregate alongside the per-session events.
    */
-  private async revokeFamily(familyId: string, sessionToken: string): Promise<number> {
+  private async revokeFamily(familyId: string, sessionToken: string, reason: SessionRevocationReason = 'theft', subject?: string): Promise<number> {
     // Before the walk, so a concurrent rotation either sees it or is reached by
     // the walk (see `rotateSession`).
     await this.cache.set(this.getFamilyRevokedKey(familyId), '1', this.options.refreshExpiresIn);
 
-    // Walk from the replayed token's session, and from every session a legacy
-    // family record lists: a session rotated after the upgrade hangs off the
-    // chain head that record held, not off the replayed token's session.
+    const tokens = await this.walkFamily(familyId, sessionToken);
+
+    let revoked = 0;
+    for (const token of tokens) {
+      const session = await this.getSession(token);
+      if (subject !== undefined && session !== undefined && session.subject !== subject) continue;
+      await this.cache.delete(this.getSessionKey(token));
+      if (session) {
+        await this.removeSubjectSession(session.subject, token);
+        await this.audit.record({
+          type: 'session.revoked',
+          category: 'session',
+          outcome: 'success',
+          actorId: session.subject,
+          data: { ...this.auditSessionData(session), reason },
+        });
+        revoked += 1;
+      }
+    }
+    await this.cache.delete(this.getFamilyKey(familyId));
+
+    return revoked;
+  }
+
+  /**
+   * Every session token a family's revocation reaches: the given session, then
+   * each session rotated from it in turn, plus the chain from each session a
+   * legacy family record still lists. A session rotated after the upgrade hangs
+   * off the chain head that record held, not off the given session.
+   */
+  private async walkFamily(familyId: string, sessionToken: string): Promise<string[]> {
     const tokens: string[] = [];
     const seen = new Set<string>();
     for (const root of [sessionToken, ...(await this.readLegacyFamily(familyId))]) {
@@ -1125,25 +1216,6 @@ export class AuthenticationSessionService {
         next = await this.cache.get(this.getSuccessorKey(next));
       }
     }
-
-    let revoked = 0;
-    for (const token of tokens) {
-      const session = await this.getSession(token);
-      await this.cache.delete(this.getSessionKey(token));
-      if (session) {
-        await this.removeSubjectSession(session.subject, token);
-        await this.audit.record({
-          type: 'session.revoked',
-          category: 'session',
-          outcome: 'success',
-          actorId: session.subject,
-          data: { ...this.auditSessionData(session), reason: 'theft' },
-        });
-        revoked += 1;
-      }
-    }
-    await this.cache.delete(this.getFamilyKey(familyId));
-
-    return revoked;
+    return tokens;
   }
 }
