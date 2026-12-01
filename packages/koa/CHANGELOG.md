@@ -1,5 +1,16 @@
 # @maroonedsoftware/koa
 
+## 4.1.6
+
+### Patch Changes
+
+- Updated dependencies [0d8d021]
+- Updated dependencies [ce25efb]
+- Updated dependencies [1f4c3fc]
+- Updated dependencies [a8ded17]
+- Updated dependencies [4278907]
+  - @maroonedsoftware/authentication@7.0.0
+
 ## 4.1.5
 
 ### Patch Changes
