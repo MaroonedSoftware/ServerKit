@@ -12,6 +12,9 @@ import { OAuth2Profile, OAuth2ProviderRegistry } from '../../providers/oauth2.pr
 import { AuthorizationCallbackParams } from '../authorization.callback.types.js';
 import { OAuth2Factor, OAuth2FactorRepository } from './oauth2.factor.repository.js';
 
+/** Default for {@link OAuth2FactorServiceOptions.maxRedirectAfterLength}: ample for an in-app path and query. */
+const DEFAULT_MAX_REDIRECT_AFTER_LENGTH = 2048;
+
 /**
  * Result of a successful OAuth 2.0 authorization callback. Same shape as
  * {@link OidcAuthorizationResult} so apps can share callback handling logic.
@@ -85,6 +88,13 @@ export class OAuth2FactorServiceOptions {
   constructor(
     public readonly stateExpiration: Duration = Duration.fromDurationLike({ minutes: 10 }),
     public readonly pendingAuthorizationExpiration: Duration = Duration.fromDurationLike({ minutes: 30 }),
+    /**
+     * Longest `redirectAfter` {@link OAuth2FactorService.beginAuthorization} accepts, in
+     * characters. It is cached with the state record for {@link stateExpiration} on
+     * every start, including anonymous ones, so it is bounded to keep one request from
+     * parking an arbitrarily large value in the cache. Defaults to 2048.
+     */
+    public readonly maxRedirectAfterLength: number = DEFAULT_MAX_REDIRECT_AFTER_LENGTH,
   ) {}
 }
 
@@ -133,6 +143,9 @@ export class OAuth2FactorService {
 
   /**
    * Build the provider authorize URL and cache the state record for the round-trip.
+   *
+   * @throws HTTP 400 when `intent` is `link` without `actorId`, or when `redirectAfter`
+   *   is longer than {@link OAuth2FactorServiceOptions.maxRedirectAfterLength}.
    */
   async beginAuthorization(args: {
     provider: string;
@@ -142,6 +155,12 @@ export class OAuth2FactorService {
   }): Promise<{ url: URL; state: string; expiresAt: DateTime }> {
     if (args.intent === 'link' && !args.actorId) {
       throw httpError(400).withDetails({ actorId: 'required when intent is link' });
+    }
+
+    // Checked before any provider work, so an oversized value costs nothing.
+    const maxRedirectAfterLength = this.options.maxRedirectAfterLength ?? DEFAULT_MAX_REDIRECT_AFTER_LENGTH;
+    if (args.redirectAfter !== undefined && args.redirectAfter.length > maxRedirectAfterLength) {
+      throw httpError(400).withDetails({ redirectAfter: `must be at most ${maxRedirectAfterLength} characters` });
     }
 
     const config = this.registry.getConfig(args.provider);

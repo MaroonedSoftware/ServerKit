@@ -850,7 +850,7 @@ switch (result.kind) {
 
 - **Bind `state` to the browser.** `completeAuthorization` trusts whichever stored state record the callback's `state` names (the PKCE verifier and nonce live in that record, so they do not help). Keep the `state` returned by `beginAuthorization` in a cookie or session for that browser, and refuse a callback whose `state` that browser did not start. Otherwise an attacker can begin a `link` for their own account and send the IdP URL to a victim, whose identity then gets linked to the attacker's account. The same flow allows login CSRF on `sign-in`.
 - **Check the actor.** On `stepped-up` and `linked` results, confirm that `result.actorId` is the actor of the current session.
-- **Allow-list `redirectAfter`.** It is returned as given and never validated, so redirecting to it unchecked is an open redirect. Only its length is bounded: `beginAuthorization` refuses one longer than `OidcFactorServiceOptions.maxRedirectAfterLength` (2048 by default) with a 400, since it is cached with every state record.
+- **Allow-list `redirectAfter`.** It is returned as given and never validated, so redirecting to it unchecked is an open redirect. Only its length is bounded: `beginAuthorization` refuses one longer than `maxRedirectAfterLength` on `OidcFactorServiceOptions` or `OAuth2FactorServiceOptions` (2048 by default) with a 400, since it is cached with every state record.
 
 ```typescript
 const { url, state } = await oidc.beginAuthorization({ provider: 'google', intent: 'link', actorId });
@@ -2130,7 +2130,7 @@ Mirrors `OidcFactorService`'s public surface. Same method names, same result sha
 | `refreshAccessToken(actorId, factorId)`                              | `Promise<{ accessToken; expiresAt?: DateTime; scopes?; idToken? }>` | Rotate the access token via the adapter's `refreshAccessToken`; throws HTTP 400 when the adapter doesn't implement it |
 | `hasPendingAuthorization(authorizationId)`                           | `Promise<boolean>`                                                  | Check whether a pending authorization is still cached                                                                 |
 
-`OAuth2FactorServiceOptions`: `stateExpiration` (10 min) and `pendingAuthorizationExpiration` (30 min by default), as on `OidcFactorServiceOptions`.
+`OAuth2FactorServiceOptions`: `stateExpiration` (10 min), `pendingAuthorizationExpiration` (30 min) and `maxRedirectAfterLength` (2048 characters) by default, as on `OidcFactorServiceOptions`. A longer `redirectAfter` is refused by `beginAuthorization` with a 400 `{ redirectAfter }` before anything is cached.
 
 ### `OAuth2ActorEmailLookup`
 
