@@ -54,7 +54,11 @@ type RegistrationPayload = {
   issuedAt: number;
   otpOptions: OtpOptions;
   uri: string;
-  qrCode: string;
+  /**
+   * Written by earlier releases, which cached the QR code PNG alongside the URI.
+   * No longer written or read: the QR code is rebuilt from {@link uri} on demand.
+   */
+  qrCode?: string;
 };
 
 /**
@@ -102,8 +106,18 @@ export class AuthenticatorFactorService {
 
     payload.id = registrationId;
 
+    // One open setup per actor: the setup the actor pointer names is superseded
+    // by this one, so drop it rather than leave its encrypted secret cached until
+    // it expires. Without this, a caller that supplies a fresh id on every call
+    // grows the cache by one setup per call.
+    const actorKey = this.getRegistrationKey(payload.actorId);
+    const previousId = await this.cache.get(actorKey);
+    if (previousId && previousId !== registrationId) {
+      await this.cache.delete(this.getRegistrationKey(previousId));
+    }
+
     await this.cache.set(this.getRegistrationKey(registrationId), JSON.stringify(payload), expiration);
-    await this.cache.set(this.getRegistrationKey(payload.actorId), registrationId, expiration);
+    await this.cache.set(actorKey, registrationId, expiration);
 
     return registrationId;
   }
@@ -127,10 +141,17 @@ export class AuthenticatorFactorService {
    * then call {@link createAuthenticatorFactorFromRegistration} with the code they enter.
    *
    * Idempotent: if a pending registration is already cached (by `registrationId`
-   * when supplied, otherwise by `actorId`) the cached secret, URI, and QR code
-   * are returned and `alreadyRegistered` is set to `true`. This lets callers
-   * re-render the same QR code on repeat visits to the registration screen
-   * without invalidating the secret the user may already have scanned.
+   * when supplied, otherwise by `actorId`) the cached secret and URI are
+   * returned, with the QR code rebuilt from the URI, and `alreadyRegistered` is
+   * set to `true`. This lets callers re-render the same QR code on repeat visits
+   * to the registration screen without invalidating the secret the user may
+   * already have scanned.
+   *
+   * Each actor has at most one open registration. Starting a new one (a
+   * `registrationId` that is not cached, or none when the actor has no open
+   * registration) deletes the actor's previous pending registration, so its id
+   * can no longer be completed and {@link createAuthenticatorFactorFromRegistration}
+   * answers 404 for it.
    *
    * @param actorId        - The actor registering the factor.
    * @param label          - Optional human-readable label for the factor (e.g.
@@ -141,7 +162,7 @@ export class AuthenticatorFactorService {
    * @param registrationId - Optional caller-supplied id. When set, the method
    *   first checks for a cached registration under this id before falling back
    *   to the actor-keyed lookup; on a cache miss it is also used as the id of
-   *   the freshly cached registration.
+   *   the freshly cached registration, which supersedes the actor's previous one.
    * @returns `{ registrationId, secret, uri, qrCode, expiresAt, issuedAt, alreadyRegistered }` —
    *   the registration reference, the raw secret (for manual entry), the
    *   provisioning URI, the QR code as a data URL, when the registration
@@ -155,7 +176,7 @@ export class AuthenticatorFactorService {
         registrationId: existingRegistration.id,
         secret: this.encryptionProvider.decrypt(existingRegistration.secretHash),
         uri: existingRegistration.uri,
-        qrCode: existingRegistration.qrCode,
+        qrCode: await toDataURL(existingRegistration.uri),
         expiresAt: DateTime.fromSeconds(existingRegistration.expiresAt),
         issuedAt: DateTime.fromSeconds(existingRegistration.issuedAt),
         alreadyRegistered: true,
@@ -184,7 +205,6 @@ export class AuthenticatorFactorService {
       issuedAt: issuedAt.toUnixInteger(),
       otpOptions,
       uri,
-      qrCode,
     } as RegistrationPayload;
 
     registrationId = await this.cacheRegistration(payload, this.options.registrationExpiration);
@@ -209,6 +229,11 @@ export class AuthenticatorFactorService {
    *
    * On success the cached registration entries (under both the registration id
    * and the actor id) are deleted so the secret cannot be replayed.
+   *
+   * A registration superseded by a later {@link registerAuthenticatorFactor}
+   * call for the same actor is gone from the cache and answers 404, like an
+   * expired one. Registrations cached by earlier releases, which also stored
+   * the QR code, still complete.
    *
    * @param actorId        - The actor completing the registration (must match the
    *   actor that initiated it).

@@ -98,7 +98,6 @@ const makeRegistrationPayload = (overrides = {}) => ({
   issuedAt: Math.floor(Date.now() / 1000),
   otpOptions: { type: 'totp' as const, algorithm: 'sha1' as const, counter: 0, periodSeconds: 30, tokenLength: 6 },
   uri: 'otpauth://totp/Example:actor-1?secret=TESTSECRET',
-  qrCode: 'data:image/png;base64,MOCKQR',
   ...overrides,
 });
 
@@ -151,7 +150,7 @@ describe('AuthenticatorFactorService', () => {
       expect(payload.actorId).toBe('actor-1');
       expect(payload.secretHash).toBe('encrypted-secret');
       expect(payload.uri).toBe('otpauth://totp/Example:actor-1?secret=TESTSECRET');
-      expect(payload.qrCode).toBe('data:image/png;base64,MOCKQR');
+      expect(payload.qrCode).toBeUndefined();
       expect(secondCall![0]).toBe('authenticator_factor_registration_actor-1');
       expect(secondCall![1]).toBe(payload.id);
     });
@@ -168,10 +167,7 @@ describe('AuthenticatorFactorService', () => {
     });
 
     it('returns the existing pending registration with alreadyRegistered=true when one is cached for the actor', async () => {
-      const payload = makeRegistrationPayload({
-        uri: 'otpauth://cached',
-        qrCode: 'data:image/png;base64,CACHEDQR',
-      });
+      const payload = makeRegistrationPayload({ uri: 'otpauth://cached' });
       cache.get = vi.fn().mockResolvedValueOnce('reg-id-1').mockResolvedValueOnce(JSON.stringify(payload));
 
       const result = await service.registerAuthenticatorFactor('actor-1');
@@ -179,7 +175,9 @@ describe('AuthenticatorFactorService', () => {
       expect(result.registrationId).toBe('reg-id-1');
       expect(result.alreadyRegistered).toBe(true);
       expect(result.uri).toBe('otpauth://cached');
-      expect(result.qrCode).toBe('data:image/png;base64,CACHEDQR');
+      // Rebuilt from the cached URI rather than read from the cache.
+      expect(toDataURL).toHaveBeenCalledWith('otpauth://cached');
+      expect(result.qrCode).toBe('data:image/png;base64,MOCKQR');
       expect(result.secret).toBe('TESTSECRET');
       expect(otpProvider.createSecret).not.toHaveBeenCalled();
       expect(cache.set).not.toHaveBeenCalled();
@@ -200,6 +198,79 @@ describe('AuthenticatorFactorService', () => {
       );
     });
 
+    it('rebuilds the QR code from the URI for a setup cached by an earlier release with a qrCode field', async () => {
+      const payload = makeRegistrationPayload({ uri: 'otpauth://legacy', qrCode: 'data:image/png;base64,STALEQR' });
+      cache.get = vi.fn().mockResolvedValueOnce(JSON.stringify(payload));
+
+      const result = await service.registerAuthenticatorFactor('actor-1', undefined, undefined, 'reg-id-1');
+
+      expect(result.alreadyRegistered).toBe(true);
+      expect(toDataURL).toHaveBeenCalledWith('otpauth://legacy');
+      expect(result.qrCode).toBe('data:image/png;base64,MOCKQR');
+    });
+
+    describe('one open setup per actor', () => {
+      it('leaves only the newest setup cached when each call supplies a new id', async () => {
+        const statefulCache = makeStatefulCache();
+        service = new AuthenticatorFactorService(makeOptions(), otpProvider, repo, encryptionProvider, statefulCache);
+
+        await service.registerAuthenticatorFactor('actor-1', undefined, undefined, 'reg-a');
+        await service.registerAuthenticatorFactor('actor-1', undefined, undefined, 'reg-b');
+        await service.registerAuthenticatorFactor('actor-1', undefined, undefined, 'reg-c');
+
+        expect(vi.mocked(statefulCache.delete).mock.calls.map(([key]) => key)).toEqual([
+          'authenticator_factor_registration_reg-a',
+          'authenticator_factor_registration_reg-b',
+        ]);
+        expect(await service.hasPendingRegistration('reg-a')).toBe(false);
+        expect(await service.hasPendingRegistration('reg-b')).toBe(false);
+        expect(await service.hasPendingRegistration('reg-c')).toBe(true);
+        expect(await statefulCache.get('authenticator_factor_registration_actor-1')).toBe('reg-c');
+      });
+
+      it("leaves other actors' setups alone", async () => {
+        const statefulCache = makeStatefulCache();
+        service = new AuthenticatorFactorService(makeOptions(), otpProvider, repo, encryptionProvider, statefulCache);
+
+        await service.registerAuthenticatorFactor('actor-1', undefined, undefined, 'reg-a');
+        await service.registerAuthenticatorFactor('actor-2', undefined, undefined, 'reg-b');
+
+        expect(await service.hasPendingRegistration('reg-a')).toBe(true);
+        expect(await service.hasPendingRegistration('reg-b')).toBe(true);
+      });
+
+      it('still returns the open setup when called again with its id or with no id', async () => {
+        const statefulCache = makeStatefulCache();
+        service = new AuthenticatorFactorService(makeOptions(), otpProvider, repo, encryptionProvider, statefulCache);
+
+        const first = await service.registerAuthenticatorFactor('actor-1', undefined, undefined, 'reg-a');
+        const byId = await service.registerAuthenticatorFactor('actor-1', undefined, undefined, 'reg-a');
+        const byActor = await service.registerAuthenticatorFactor('actor-1');
+
+        expect(first.alreadyRegistered).toBe(false);
+        expect(byId).toMatchObject({ registrationId: 'reg-a', alreadyRegistered: true });
+        expect(byActor).toMatchObject({ registrationId: 'reg-a', alreadyRegistered: true });
+        expect(otpProvider.createSecret).toHaveBeenCalledOnce();
+        expect(await service.hasPendingRegistration('reg-a')).toBe(true);
+      });
+
+      it('answers 404 when a superseded setup is completed, and completes the newest one', async () => {
+        const statefulCache = makeStatefulCache();
+        service = new AuthenticatorFactorService(makeOptions(), otpProvider, repo, encryptionProvider, statefulCache);
+        repo.createFactor = vi.fn().mockResolvedValue(makeAuthenticatorFactor());
+
+        await service.registerAuthenticatorFactor('actor-1', undefined, undefined, 'reg-a');
+        await service.registerAuthenticatorFactor('actor-1', undefined, undefined, 'reg-b');
+
+        await expect(service.createAuthenticatorFactorFromRegistration('actor-1', 'reg-a', '123456')).rejects.toMatchObject({
+          statusCode: 404,
+          details: { registrationId: 'not found' },
+        });
+        await expect(service.createAuthenticatorFactorFromRegistration('actor-1', 'reg-b', '123456')).resolves.toBeDefined();
+        expect(repo.createFactor).toHaveBeenCalledOnce();
+      });
+    });
+
     it('persists the supplied label on the cached registration payload', async () => {
       await service.registerAuthenticatorFactor('actor-1', 'Personal phone');
 
@@ -210,6 +281,21 @@ describe('AuthenticatorFactorService', () => {
   });
 
   describe('createAuthenticatorFactorFromRegistration', () => {
+    it('completes a setup cached by an earlier release, which also stored the QR code', async () => {
+      const statefulCache = makeStatefulCache({
+        'authenticator_factor_registration_reg-id-1': JSON.stringify(makeRegistrationPayload({ qrCode: 'data:image/png;base64,LEGACYQR' })),
+        'authenticator_factor_registration_actor-1': 'reg-id-1',
+      });
+      service = new AuthenticatorFactorService(makeOptions(), otpProvider, repo, encryptionProvider, statefulCache);
+      repo.createFactor = vi.fn().mockResolvedValue(makeAuthenticatorFactor());
+
+      const factor = await service.createAuthenticatorFactorFromRegistration('actor-1', 'reg-id-1', '123456');
+
+      expect(factor.id).toBe('factor-1');
+      expect(repo.createFactor).toHaveBeenCalledWith('actor-1', expect.objectContaining({ secretHash: 'encrypted-secret' }));
+      expect(await service.hasPendingRegistration('reg-id-1')).toBe(false);
+    });
+
     it('throws 404 when the registration does not exist', async () => {
       cache.get = vi.fn().mockResolvedValue(null);
       await expect(service.createAuthenticatorFactorFromRegistration('actor-1', 'missing-reg', '123456')).rejects.toMatchObject({

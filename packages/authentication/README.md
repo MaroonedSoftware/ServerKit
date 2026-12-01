@@ -605,8 +605,11 @@ const authenticatorFactors = container.get(AuthenticatorFactorService);
 // Step 1: generate a secret and QR code, cache the pending registration.
 // Idempotent — `alreadyRegistered` is true when a pending registration was
 // already cached for the actor (or the supplied registrationId), in which
-// case the cached secret/uri/qrCode are returned so the same QR code can
-// be re-rendered without invalidating the secret the user may have scanned.
+// case the cached secret/uri are returned (with qrCode rebuilt from uri) so the
+// same QR code can be re-rendered without invalidating the secret the user may
+// have scanned. Each actor has at most one open registration: starting a new one
+// (for example with a new registrationId) discards the previous one, whose id
+// then answers 404 on completion.
 const { registrationId, secret, uri, qrCode, expiresAt, alreadyRegistered } = await authenticatorFactors.registerAuthenticatorFactor(
   user.id,
   'Personal phone',
