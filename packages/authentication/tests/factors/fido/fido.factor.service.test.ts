@@ -293,13 +293,33 @@ describe('FidoFactorService', () => {
       expect(Buffer.from(result.attestation.challenge, 'base64')).toHaveLength(128);
     });
 
-    it('returns the existing pending registration with alreadyRegistered=true on a back-to-back call for the same actor', async () => {
-      const a = await service.registerFidoFactor('actor-1', makeRegisterOptions());
-      const b = await service.registerFidoFactor('actor-1', makeRegisterOptions());
+    it('returns the existing pending registration with alreadyRegistered=true on a back-to-back call with the same binding', async () => {
+      const a = await service.registerFidoFactor('actor-1', makeRegisterOptions({ binding: 'session-a' }));
+      const b = await service.registerFidoFactor('actor-1', makeRegisterOptions({ binding: 'session-a' }));
 
       expect(b.alreadyRegistered).toBe(true);
       expect(b.registrationId).toBe(a.registrationId);
       expect(b.attestation.challenge).toBe(a.attestation.challenge);
+    });
+
+    it('never hands the open challenge to an id-less call without a binding', async () => {
+      const a = await service.registerFidoFactor('actor-1', makeRegisterOptions());
+      const b = await service.registerFidoFactor('actor-1', makeRegisterOptions());
+
+      expect(b.alreadyRegistered).toBe(false);
+      expect(b.registrationId).not.toBe(a.registrationId);
+      expect(b.attestation.challenge).not.toBe(a.attestation.challenge);
+      expect(await service.hasPendingRegistration(a.registrationId)).toBe(false);
+    });
+
+    it('supersedes the open registration for another binding', async () => {
+      const a = await service.registerFidoFactor('actor-1', makeRegisterOptions({ binding: 'session-a' }));
+      const b = await service.registerFidoFactor('actor-1', makeRegisterOptions({ binding: 'session-b' }));
+
+      expect(b.alreadyRegistered).toBe(false);
+      expect(b.attestation.challenge).not.toBe(a.attestation.challenge);
+      expect(await service.hasPendingRegistration(a.registrationId)).toBe(false);
+      expect(cache._store.get(`fido_factor_registration_${b.registrationId}`)).not.toContain('session-b');
     });
 
     it('returns the existing pending registration when looked up by caller-supplied registrationId', async () => {
@@ -522,6 +542,42 @@ describe('FidoFactorService', () => {
 
       expect(cache._store.get('fido_factor_registration_actor-1')).toBe('reg-new');
       expect(await service.hasPendingRegistration('reg-new')).toBe(true);
+    });
+
+    it('completes a bound registration only with its binding', async () => {
+      const registration = await service.registerFidoFactor('actor-1', makeRegisterOptions({ binding: 'session-a' }));
+      const credential = buildAttestationCredential({
+        authenticator: createAuthenticator(),
+        rpId: RP_ID,
+        origin: RP_ORIGIN,
+        challenge: registration.attestation.challenge,
+      });
+
+      for (const binding of [undefined, 'session-b']) {
+        await expect(service.createFidoFactorFromRegistration('actor-1', registration.registrationId, credential, binding)).rejects.toMatchObject({
+          statusCode: 400,
+          details: { binding: 'invalid binding' },
+        });
+      }
+      expect(repo.createFactor).not.toHaveBeenCalled();
+
+      await expect(service.createFidoFactorFromRegistration('actor-1', registration.registrationId, credential, 'session-a')).resolves.toMatchObject({
+        actorId: 'actor-1',
+      });
+    });
+
+    it('completes a registration cached before bindings existed, whatever binding is passed', async () => {
+      const registration = await service.registerFidoFactor('actor-1', makeRegisterOptions(), 'reg-legacy');
+      const stored = JSON.parse(cache._store.get('fido_factor_registration_reg-legacy')!);
+      expect(stored.bindingHash).toBeUndefined();
+      const credential = buildAttestationCredential({
+        authenticator: createAuthenticator(),
+        rpId: RP_ID,
+        origin: RP_ORIGIN,
+        challenge: registration.attestation.challenge,
+      });
+
+      await expect(service.createFidoFactorFromRegistration('actor-1', 'reg-legacy', credential, 'session-a')).resolves.toBeDefined();
     });
 
     it('creates one factor when the same registration is completed concurrently', async () => {

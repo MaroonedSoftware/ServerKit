@@ -1,0 +1,9 @@
+---
+'@maroonedsoftware/authentication': major
+---
+
+Authenticator and passkey setups can be bound to the session that starts them, and an id-less start no longer returns the open setup's secret to whoever asks.
+
+`registerAuthenticatorFactor` takes an optional fifth argument, `binding`, and `RegisterFidoFactorOptions` an optional `binding` field: an opaque string such as a digest of the session token, of which only the SHA-256 is cached. An actor still has one open setup of each kind. A call resumes it (`alreadyRegistered: true`, same secret or challenge) only when it carries the same binding, or, without a binding, when it names the setup by its own `registrationId` and the setup was started unbound. Any other call supersedes the open setup and issues a fresh secret or challenge. `createAuthenticatorFactorFromRegistration` and `createFidoFactorFromRegistration` take the binding as a new last argument and answer 400 with `{ binding: 'invalid binding' }` when a bound setup is completed without it or with another one, before the code or attestation is checked. Setups started without a binding, including ones cached by earlier releases, complete as before.
+
+**Breaking:** an id-less call without a binding (`registerAuthenticatorFactor(actorId, label)`, `registerFidoFactor(actorId, options)`) used to return the actor's open setup, TOTP seed or attestation challenge included, to any session on the account. It now always issues a fresh setup with `alreadyRegistered: false` and supersedes the open one. This is a major release rather than an opt-in because the old default handed one session's secret to another, and every caller of that path was exposed. To re-show the same QR code or reuse the same challenge on a repeat visit, pass a `binding` to both the start and the completion. There is no option to restore the old behaviour, and nothing needs to touch the library's internal per-actor cache key.

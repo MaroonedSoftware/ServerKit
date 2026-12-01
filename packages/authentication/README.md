@@ -608,16 +608,18 @@ import { AuthenticatorFactorService } from '@maroonedsoftware/authentication';
 const authenticatorFactors = container.get(AuthenticatorFactorService);
 
 // Step 1: generate a secret and QR code, cache the pending registration.
-// Idempotent — `alreadyRegistered` is true when a pending registration was
-// already cached for the actor (or the supplied registrationId), in which
-// case the cached secret/uri are returned (with qrCode rebuilt from uri) so the
-// same QR code can be re-rendered without invalidating the secret the user may
-// have scanned. Each actor has at most one open registration: starting a new one
-// (for example with a new registrationId) discards the previous one, whose id
-// then answers 404 on completion.
+// `binding` ties it to this session (see "Binding a setup to a session"):
+// a repeat call with the same binding gets `alreadyRegistered: true` and the
+// cached secret/uri (qrCode rebuilt from uri), so the same QR code can be
+// re-rendered without invalidating the secret the user may have scanned.
+// Any other call supersedes the open registration, whose id then answers 404.
+const binding = sessionDigest(ctx); // any opaque per-session string
 const { registrationId, secret, uri, qrCode, expiresAt, alreadyRegistered } = await authenticatorFactors.registerAuthenticatorFactor(
   user.id,
   'Personal phone',
+  undefined, // OTP options
+  undefined, // registrationId
+  binding,
 );
 // Display qrCode (a data URL) to the user so they can scan it into their authenticator app.
 // secret is also returned for manual entry.
@@ -625,7 +627,7 @@ const { registrationId, secret, uri, qrCode, expiresAt, alreadyRegistered } = aw
 // and surfaced wherever the actor's factors are listed.
 
 // Step 2: user enters the code from their app; verify it and persist the factor
-const factor = await authenticatorFactors.createAuthenticatorFactorFromRegistration(user.id, registrationId, submittedCode);
+const factor = await authenticatorFactors.createAuthenticatorFactorFromRegistration(user.id, registrationId, submittedCode, binding);
 ```
 
 You can override OTP algorithm defaults per registration:
@@ -639,6 +641,17 @@ await authenticatorFactors.registerAuthenticatorFactor(user.id, undefined, {
   counter: 0,
 });
 ```
+
+#### Binding a setup to a session
+
+An actor has at most one open authenticator setup and one open passkey setup. Every session of the account shares the actor, so the actor alone cannot say which session started the open setup, and handing its secret (or attestation challenge) to whichever session asks would let a second session read the first one's TOTP seed. So a setup is resumed only for the caller that started it:
+
+- **With a `binding`** (an opaque string such as a digest of the session token): a call with the same binding resumes the open setup; a call with another binding, or with none, supersedes it and issues a fresh secret. Only the binding's SHA-256 is cached.
+- **Without a binding**, only a caller naming the setup by its own `registrationId` resumes it (and only a setup started without a binding). An id-less call with no binding always gets a fresh secret and `alreadyRegistered: false`.
+
+Completion takes the same binding as its last argument: `createAuthenticatorFactorFromRegistration(actorId, registrationId, code, binding)` and `createFidoFactorFromRegistration(actorId, registrationId, credential, binding)`. A setup started with a binding is refused with HTTP 400 `{ binding: 'invalid binding' }` when the binding is missing or different, before the code or attestation is checked. A setup started without one, including one cached by a release that had no bindings, completes as before.
+
+Before this, an id-less start returned the open setup's secret to any session on the account. That is no longer the default and there is no option to restore it: a flow that relied on it to re-show the QR code passes a binding instead.
 
 #### Verification (sign-in)
 
@@ -702,12 +715,14 @@ const fidoFactors = container.get(FidoFactorService);
 
 // --- Registration ---
 
-// Step 1: emit an attestation challenge to the browser. `alreadyRegistered`
-// is true when a pending registration was already cached for this actor —
+// Step 1: emit an attestation challenge to the browser. With a `binding`,
+// `alreadyRegistered` is true when this session's registration is still open:
 // reuse the same payload so back-to-back calls don't re-prompt the authenticator.
+// See "Binding a setup to a session" under authenticator factors.
 const { registrationId, attestation, alreadyRegistered } = await fidoFactors.registerFidoFactor(user.id, {
   userName: user.email,
   userDisplayName: user.name,
+  binding,
 });
 // Send `attestation` to the browser; client decodes `attestation.challenge`
 // and `attestation.user.id` from base64 to ArrayBuffers, calls
@@ -715,7 +730,7 @@ const { registrationId, attestation, alreadyRegistered } = await fidoFactors.reg
 // resulting credential back along with the `registrationId`.
 
 // Step 2: verify the attestation and persist the factor
-const factor = await fidoFactors.createFidoFactorFromRegistration(user.id, registrationId, credential);
+const factor = await fidoFactors.createFidoFactorFromRegistration(user.id, registrationId, credential, binding);
 
 // --- Authorization (sign-in) ---
 
@@ -1894,13 +1909,13 @@ Abstract base class. Extends `FactorRepository<EmailFactor>` from the shared fac
 
 Manages TOTP/HOTP authenticator app factors. Requires an `AuthenticatorFactorServiceOptions` object with at minimum an `issuer` string.
 
-| Method                                                                     | Returns                                                                                                                 | Description                                                                                                                                                            |
-| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `registerAuthenticatorFactor(actorId, label?, options?, registrationId?)`  | `Promise<{ registrationId, secret, uri, qrCode, expiresAt: DateTime, issuedAt: DateTime, alreadyRegistered: boolean }>` | Generate a secret, QR code, and cache the pending registration (idempotent — `alreadyRegistered` is `true` on a cache hit). `label` is stored on the resulting factor. |
-| `createAuthenticatorFactorFromRegistration(actorId, registrationId, code)` | `Promise<AuthenticatorFactor>`                                                                                          | Verify the first OTP code and persist the factor                                                                                                                       |
-| `hasPendingRegistration(registrationId)`                                   | `Promise<boolean>`                                                                                                      | Check whether a registration is still cached and unexpired                                                                                                             |
-| `validateFactor(actorId, factorId, code)`                                  | `Promise<AuthenticatorFactor>`                                                                                          | Verify a TOTP/HOTP code and return the verified factor; throws HTTP 401 on failure                                                                                     |
-| `deleteFactor(actorId, factorId)`                                          | `Promise<void>`                                                                                                         | Remove a factor                                                                                                                                                        |
+| Method                                                                               | Returns                                                                                                                 | Description                                                                                                                                                                                                                                                     |
+| ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `registerAuthenticatorFactor(actorId, label?, options?, registrationId?, binding?)`  | `Promise<{ registrationId, secret, uri, qrCode, expiresAt: DateTime, issuedAt: DateTime, alreadyRegistered: boolean }>` | Generate a secret, QR code, and cache the pending registration. Resumes the open one (`alreadyRegistered: true`) only for the same `binding`, or for its own `registrationId` when unbound; otherwise supersedes it. `label` is stored on the resulting factor. |
+| `createAuthenticatorFactorFromRegistration(actorId, registrationId, code, binding?)` | `Promise<AuthenticatorFactor>`                                                                                          | Verify the first OTP code and persist the factor. A bound setup requires its `binding` (400 otherwise).                                                                                                                                                         |
+| `hasPendingRegistration(registrationId)`                                             | `Promise<boolean>`                                                                                                      | Check whether a registration is still cached and unexpired                                                                                                                                                                                                      |
+| `validateFactor(actorId, factorId, code)`                                            | `Promise<AuthenticatorFactor>`                                                                                          | Verify a TOTP/HOTP code and return the verified factor; throws HTTP 401 on failure                                                                                                                                                                              |
+| `deleteFactor(actorId, factorId)`                                                    | `Promise<void>`                                                                                                         | Remove a factor                                                                                                                                                                                                                                                 |
 
 `AuthenticatorFactorServiceOptions`:
 
@@ -1965,14 +1980,14 @@ Abstract base class. Extends `FactorRepository<PhoneFactor>` from the shared fac
 
 Manages FIDO2/WebAuthn factors. Wraps `fido2-lib` and accepts relying party identifiers per call.
 
-| Method                                                                  | Returns                                                                                                                                                                          | Description                                                                                                                                                                                                                                                                                         |
-| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `registerFidoFactor(actorId, options, registrationId?)`                 | `Promise<{ registrationId, attestation: { rp, user, challenge, pubKeyCredParams, timeout, attestation }, expiresAt: DateTime, issuedAt: DateTime, alreadyRegistered: boolean }>` | Generate an attestation challenge and cache the expectations (idempotent — `alreadyRegistered` is `true` on a cache hit). Forward `attestation` to `navigator.credentials.create`.                                                                                                                  |
-| `createFidoFactorFromRegistration(actorId, registrationId, credential)` | `Promise<FidoFactor>`                                                                                                                                                            | Verify the attestation against the cached registration and persist the factor                                                                                                                                                                                                                       |
-| `hasPendingRegistration(registrationId)`                                | `Promise<boolean>`                                                                                                                                                               | Check whether a registration is still cached and unexpired                                                                                                                                                                                                                                          |
-| `createFidoAuthorizationChallenge(actorId, factorId, options?)`         | `Promise<{ challengeId, assertion: { rpId, challenge, rawChallenge, allowCredentials, ... }, expiresAt: DateTime, issuedAt: DateTime, alreadyIssued: boolean }>`                 | Emit an assertion challenge — pass a `factorId` to scope to one factor, or `undefined` to allow any active factor (idempotent). Forward `assertion` to `navigator.credentials.get`. `rawChallenge` is the same value as `challenge` in raw `Buffer` form for callers that prefer bytes over base64. |
-| `verifyFidoAuthorizationChallenge(challengeId, credential)`             | `Promise<FidoFactor>`                                                                                                                                                            | Verify the assertion signature, bump the stored counter, and return the factor                                                                                                                                                                                                                      |
-| `hasPendingChallenge(challengeId)`                                      | `Promise<boolean>`                                                                                                                                                               | Check whether a challenge is still cached and unexpired                                                                                                                                                                                                                                             |
+| Method                                                                            | Returns                                                                                                                                                                          | Description                                                                                                                                                                                                                                                                                         |
+| --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `registerFidoFactor(actorId, options, registrationId?)`                           | `Promise<{ registrationId, attestation: { rp, user, challenge, pubKeyCredParams, timeout, attestation }, expiresAt: DateTime, issuedAt: DateTime, alreadyRegistered: boolean }>` | Generate an attestation challenge and cache the expectations. Resumes the open registration (`alreadyRegistered: true`) only for the same `options.binding`, or for its own `registrationId` when unbound; otherwise supersedes it. Forward `attestation` to `navigator.credentials.create`.        |
+| `createFidoFactorFromRegistration(actorId, registrationId, credential, binding?)` | `Promise<FidoFactor>`                                                                                                                                                            | Verify the attestation against the cached registration and persist the factor. A bound registration requires its `binding` (400 otherwise).                                                                                                                                                         |
+| `hasPendingRegistration(registrationId)`                                          | `Promise<boolean>`                                                                                                                                                               | Check whether a registration is still cached and unexpired                                                                                                                                                                                                                                          |
+| `createFidoAuthorizationChallenge(actorId, factorId, options?)`                   | `Promise<{ challengeId, assertion: { rpId, challenge, rawChallenge, allowCredentials, ... }, expiresAt: DateTime, issuedAt: DateTime, alreadyIssued: boolean }>`                 | Emit an assertion challenge — pass a `factorId` to scope to one factor, or `undefined` to allow any active factor (idempotent). Forward `assertion` to `navigator.credentials.get`. `rawChallenge` is the same value as `challenge` in raw `Buffer` form for callers that prefer bytes over base64. |
+| `verifyFidoAuthorizationChallenge(challengeId, credential)`                       | `Promise<FidoFactor>`                                                                                                                                                            | Verify the assertion signature, bump the stored counter, and return the factor                                                                                                                                                                                                                      |
+| `hasPendingChallenge(challengeId)`                                                | `Promise<boolean>`                                                                                                                                                               | Check whether a challenge is still cached and unexpired                                                                                                                                                                                                                                             |
 
 `FidoFactorServiceOptions`:
 
@@ -1988,7 +2003,7 @@ Manages FIDO2/WebAuthn factors. Wraps `fido2-lib` and accepts relying party iden
 
 `AuthorizeFidoFactorOptions`: `{ rpId?, rpOrigin? }`. Both fields fall back to the corresponding `FidoFactorServiceOptions` defaults; the `options` argument to `createFidoAuthorizationChallenge` may also be omitted entirely.
 
-`createFidoFactorFromRegistration` throws HTTP 404 with `{ registrationId: 'not found' }` when the registration has expired or does not exist, and HTTP 401 with `error="invalid_credentials"` on attestation failure. `createFidoAuthorizationChallenge` throws HTTP 404 with `{ factorId: 'not found' }` when a supplied `factorId` is unknown, or with `{ actorId: 'no factors found' }` when no `factorId` is supplied and the actor has no active factors. `verifyFidoAuthorizationChallenge` throws HTTP 404 with `{ challengeId: 'not found' }` when the challenge is missing/expired, HTTP 401 with `error="invalid_credentials"` on signature failure, and HTTP 401 with `error="invalid_factor"` when the credential is unknown, the matching factor is deactivated, or the credential does not belong to the factor that was scoped at issue time.
+`createFidoFactorFromRegistration` throws HTTP 404 with `{ registrationId: 'not found' }` when the registration has expired or does not exist, HTTP 400 with `{ actorId: 'invalid actor' }` or `{ binding: 'invalid binding' }` when the actor or binding does not match the registration, and HTTP 401 with `error="invalid_credentials"` on attestation failure. `createFidoAuthorizationChallenge` throws HTTP 404 with `{ factorId: 'not found' }` when a supplied `factorId` is unknown, or with `{ actorId: 'no factors found' }` when no `factorId` is supplied and the actor has no active factors. `verifyFidoAuthorizationChallenge` throws HTTP 404 with `{ challengeId: 'not found' }` when the challenge is missing/expired, HTTP 401 with `error="invalid_credentials"` on signature failure, and HTTP 401 with `error="invalid_factor"` when the credential is unknown, the matching factor is deactivated, or the credential does not belong to the factor that was scoped at issue time.
 
 ### `FidoFactorRepository`
 

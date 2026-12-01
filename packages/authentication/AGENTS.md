@@ -423,6 +423,14 @@ checks belong to the app:
   `AuthenticatorFactorRepository.updateFactorCounter`, and marks a consumed TOTP step in cache under
   `authenticator_factor_consumed_{actorId}_{factorId}_{step}`. A repository that no-ops
   `updateFactorCounter` leaves HOTP codes valid forever.
+- **Bind authenticator and passkey setups to the session that starts them.** An actor has one open
+  setup per factor type, and an id-less `registerAuthenticatorFactor` / `registerFidoFactor` call
+  without a binding always supersedes it and issues a fresh secret or challenge: the actor alone
+  does not say which session asked. Pass a `binding` (a digest of the session token, say; only its
+  SHA-256 is cached) to resume the same setup on repeat visits, and pass the same value to
+  `createAuthenticatorFactorFromRegistration` / `createFidoFactorFromRegistration`, which refuse a
+  mismatch with a 400. Do not mint your own ids or touch the `*_factor_registration_{actorId}`
+  cache key to get this; it is internal.
 - **`completeMfa` checks eligibility twice, on purpose.** The method (and, for an authenticator
   proof, the `methodId`) is checked before the proof reaches a factor service, so an ineligible
   proof cannot spend the single-use sub-challenge behind it; the full `methodId` check runs again

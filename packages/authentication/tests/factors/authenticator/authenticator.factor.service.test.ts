@@ -11,6 +11,7 @@ import type { OtpProvider } from '../../../src/providers/otp.provider.js';
 import type { CacheProvider } from '@maroonedsoftware/cache';
 import type { EncryptionProvider } from '@maroonedsoftware/encryption';
 import { Duration } from 'luxon';
+import { hashSetupBinding } from '../../../src/factors/setup.binding.js';
 
 const makeCacheProvider = () =>
   ({
@@ -166,11 +167,11 @@ describe('AuthenticatorFactorService', () => {
       expect(result.alreadyRegistered).toBe(false);
     });
 
-    it('returns the existing pending registration with alreadyRegistered=true when one is cached for the actor', async () => {
-      const payload = makeRegistrationPayload({ uri: 'otpauth://cached' });
+    it('returns the existing pending registration with alreadyRegistered=true when one is cached for the actor with the same binding', async () => {
+      const payload = makeRegistrationPayload({ uri: 'otpauth://cached', bindingHash: hashSetupBinding('session-a') });
       cache.get = vi.fn().mockResolvedValueOnce('reg-id-1').mockResolvedValueOnce(JSON.stringify(payload));
 
-      const result = await service.registerAuthenticatorFactor('actor-1');
+      const result = await service.registerAuthenticatorFactor('actor-1', undefined, undefined, undefined, 'session-a');
 
       expect(result.registrationId).toBe('reg-id-1');
       expect(result.alreadyRegistered).toBe(true);
@@ -239,17 +240,15 @@ describe('AuthenticatorFactorService', () => {
         expect(await service.hasPendingRegistration('reg-b')).toBe(true);
       });
 
-      it('still returns the open setup when called again with its id or with no id', async () => {
+      it('still returns the open setup when called again with its id', async () => {
         const statefulCache = makeStatefulCache();
         service = new AuthenticatorFactorService(makeOptions(), otpProvider, repo, encryptionProvider, statefulCache);
 
         const first = await service.registerAuthenticatorFactor('actor-1', undefined, undefined, 'reg-a');
         const byId = await service.registerAuthenticatorFactor('actor-1', undefined, undefined, 'reg-a');
-        const byActor = await service.registerAuthenticatorFactor('actor-1');
 
         expect(first.alreadyRegistered).toBe(false);
         expect(byId).toMatchObject({ registrationId: 'reg-a', alreadyRegistered: true });
-        expect(byActor).toMatchObject({ registrationId: 'reg-a', alreadyRegistered: true });
         expect(otpProvider.createSecret).toHaveBeenCalledOnce();
         expect(await service.hasPendingRegistration('reg-a')).toBe(true);
       });
@@ -283,6 +282,89 @@ describe('AuthenticatorFactorService', () => {
       });
       expect(await statefulCache.get('authenticator_factor_registration_reg-a')).toBe(before);
       expect(await statefulCache.get('authenticator_factor_registration_actor-2')).toBeNull();
+    });
+
+    describe('binding', () => {
+      let statefulCache: ReturnType<typeof makeStatefulCache>;
+
+      beforeEach(() => {
+        statefulCache = makeStatefulCache();
+        service = new AuthenticatorFactorService(makeOptions(), otpProvider, repo, encryptionProvider, statefulCache);
+        repo.createFactor = vi.fn().mockResolvedValue(makeAuthenticatorFactor());
+        vi.mocked(otpProvider.createSecret).mockReturnValueOnce('SECRET-1').mockReturnValueOnce('SECRET-2').mockReturnValueOnce('SECRET-3');
+        vi.mocked(encryptionProvider.encrypt).mockImplementation(value => `enc:${value}`);
+        vi.mocked(encryptionProvider.decrypt).mockImplementation(value => value.replace(/^enc:/, ''));
+      });
+
+      it('never hands the open secret to an id-less call without a binding', async () => {
+        const first = await service.registerAuthenticatorFactor('actor-1');
+        const second = await service.registerAuthenticatorFactor('actor-1');
+
+        expect(second.alreadyRegistered).toBe(false);
+        expect(second.secret).not.toBe(first.secret);
+        expect(second.registrationId).not.toBe(first.registrationId);
+        expect(await service.hasPendingRegistration(first.registrationId)).toBe(false);
+      });
+
+      it('resumes the open setup for the same binding', async () => {
+        const first = await service.registerAuthenticatorFactor('actor-1', undefined, undefined, undefined, 'session-a');
+        const again = await service.registerAuthenticatorFactor('actor-1', undefined, undefined, undefined, 'session-a');
+
+        expect(again).toMatchObject({ registrationId: first.registrationId, secret: first.secret, alreadyRegistered: true });
+        expect(otpProvider.createSecret).toHaveBeenCalledOnce();
+      });
+
+      it('supersedes the open setup for another binding or for none, and issues a fresh secret', async () => {
+        const first = await service.registerAuthenticatorFactor('actor-1', undefined, undefined, undefined, 'session-a');
+        const other = await service.registerAuthenticatorFactor('actor-1', undefined, undefined, undefined, 'session-b');
+
+        expect(other.alreadyRegistered).toBe(false);
+        expect(other.secret).toBe('SECRET-2');
+        expect(await service.hasPendingRegistration(first.registrationId)).toBe(false);
+
+        const unbound = await service.registerAuthenticatorFactor('actor-1');
+        expect(unbound).toMatchObject({ alreadyRegistered: false, secret: 'SECRET-3' });
+        expect(await service.hasPendingRegistration(other.registrationId)).toBe(false);
+      });
+
+      it('supersedes a setup named by id when the binding differs', async () => {
+        await service.registerAuthenticatorFactor('actor-1', undefined, undefined, 'reg-a', 'session-a');
+        const other = await service.registerAuthenticatorFactor('actor-1', undefined, undefined, 'reg-a', 'session-b');
+
+        expect(other).toMatchObject({ registrationId: 'reg-a', alreadyRegistered: false, secret: 'SECRET-2' });
+      });
+
+      it('stores only a digest of the binding', async () => {
+        const { registrationId } = await service.registerAuthenticatorFactor('actor-1', undefined, undefined, undefined, 'session-a');
+
+        const raw = (await statefulCache.get(`authenticator_factor_registration_${registrationId}`))!;
+        expect(raw).not.toContain('session-a');
+        expect(JSON.parse(raw).bindingHash).toBe(hashSetupBinding('session-a'));
+      });
+
+      it('completes a bound setup only with its binding', async () => {
+        const { registrationId } = await service.registerAuthenticatorFactor('actor-1', undefined, undefined, undefined, 'session-a');
+
+        for (const binding of [undefined, 'session-b']) {
+          await expect(service.createAuthenticatorFactorFromRegistration('actor-1', registrationId, '123456', binding)).rejects.toMatchObject({
+            statusCode: 400,
+            details: { binding: 'invalid binding' },
+          });
+        }
+        expect(otpProvider.validate).not.toHaveBeenCalled();
+
+        await expect(service.createAuthenticatorFactorFromRegistration('actor-1', registrationId, '123456', 'session-a')).resolves.toBeDefined();
+      });
+
+      it('completes an unbound setup, including one cached before bindings existed, whatever binding is passed', async () => {
+        await statefulCache.set(
+          'authenticator_factor_registration_reg-id-1',
+          JSON.stringify(makeRegistrationPayload()),
+          Duration.fromObject({ minutes: 5 }),
+        );
+
+        await expect(service.createAuthenticatorFactorFromRegistration('actor-1', 'reg-id-1', '123456', 'session-a')).resolves.toBeDefined();
+      });
     });
 
     it('persists the supplied label on the cached registration payload', async () => {
