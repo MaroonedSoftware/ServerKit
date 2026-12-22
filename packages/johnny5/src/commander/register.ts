@@ -1,9 +1,11 @@
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import type { CliContext, CommandModule, DiscoveredCommand, OptionSpec } from '../types.js';
 import { checkEnvironmentGuard, confirmDangerous, needsYesOption } from './safety.js';
 
 const applyOption = (cmd: Command, spec: OptionSpec): void => {
-  if (spec.required) {
+  // Commander checks required options before the action runs, which is too early for the
+  // `envVar` fallback, so `applyEnvFallbacks` does the check for an option that has one.
+  if (spec.required && !spec.envVar) {
     cmd.requiredOption(spec.flags, spec.description, spec.default as string | undefined);
     return;
   }
@@ -20,16 +22,35 @@ const findOrCreateGroup = (parent: Command, name: string): Command => {
   return parent.command(name).description(`${name} commands`);
 };
 
-// Extract the long-name (or short-name) of a commander flags string and
-// convert kebab-case to camelCase, matching commander's own option key
-// derivation. e.g. `--org-name <name>` → 'orgName'.
-const deriveOptionKey = (flags: string): string => {
-  const tokens = flags.split(/[ ,]+/);
-  const long = tokens.find(t => t.startsWith('--'));
-  const target = long ?? tokens.find(t => t.startsWith('-'));
-  if (!target) return flags;
-  const stripped = target.replace(/^-+/, '');
-  return stripped.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+const OFF_VALUES = new Set(['false', '0', 'no', 'off']);
+
+/**
+ * Fills options the user did not pass on the command line from their `envVar`, ahead of any
+ * `default`, then reports a required one that is still missing. An empty variable counts as not
+ * set: that is what `NAME=` in a .env file or an undefined CI secret produces.
+ *
+ * Commander's own `.env()` is not used because it turns a flag on whenever the variable exists,
+ * so `FORCE=false` would enable `--force`.
+ */
+const applyEnvFallbacks = (cmd: Command, specs: OptionSpec[], opts: Record<string, unknown>): void => {
+  for (const spec of specs) {
+    if (!spec.envVar) continue;
+    const option = new Option(spec.flags);
+    const key = option.attributeName();
+    const source = cmd.getOptionValueSource(key);
+    const value = process.env[spec.envVar];
+
+    if (value && (source === undefined || source === 'default')) {
+      const takesValue = option.required || option.optional;
+      const on = !OFF_VALUES.has(value.trim().toLowerCase());
+      // For `--no-cache`, "on" means the flag was passed, which sets `cache` to false.
+      opts[key] = takesValue ? value : on !== option.negate;
+    }
+
+    if (spec.required && opts[key] === undefined) {
+      cmd.error(`error: required option '${spec.flags}' not specified (or set ${spec.envVar})`, { code: 'commander.missingMandatoryOptionValue' });
+    }
+  }
 };
 
 const attachLeaf = (parent: Command, leafName: string, mod: CommandModule, ctx: CliContext, sourceLabel: string, fullPath: string[]): void => {
@@ -60,13 +81,7 @@ const attachLeaf = (parent: Command, leafName: string, mod: CommandModule, ctx: 
     const positionalStrings: string[] = positional.flatMap(p => (Array.isArray(p) ? p.map(String) : p == null ? [] : [String(p)]));
     const passthroughArgs = mod.passthrough ? commandInstance.args : positionalStrings;
 
-    for (const optSpec of mod.options ?? []) {
-      if (!optSpec.envVar) continue;
-      const key = deriveOptionKey(optSpec.flags);
-      if (opts[key] === undefined && process.env[optSpec.envVar] !== undefined) {
-        opts[key] = process.env[optSpec.envVar];
-      }
-    }
+    applyEnvFallbacks(commandInstance, mod.options ?? [], opts);
 
     if (!checkEnvironmentGuard(mod, ctx, pathLabel)) {
       process.exit(1);
