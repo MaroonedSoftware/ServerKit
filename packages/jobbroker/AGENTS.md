@@ -200,6 +200,13 @@ See [.claude/skills/job](../../.claude/skills/job) for the generator and its exa
 
 ## Gotchas
 
+- **pg-boss reports dropped connections as `error` events, and an unheard one ends the process.**
+  `PgBossJobRunner.start()` attaches a listener that logs them. A process that calls
+  `pgboss.start()` without a runner (a producer) must attach its own first.
+- **Removing `cron` from a registration leaves its schedule running.** It is a row in PostgreSQL, and the
+  runner cannot tell it from one made with `broker.schedule(name)`. Call `broker.unschedule(name)` once.
+- **A registered dead-letter queue keeps its own policy**, plus anything it inherits from
+  `defaultQueuePolicy`. Only a `deadLetter` naming the queue itself is dropped.
 - **`JobContext` throws when resolved outside a job.** `registerJobContext` registers a placeholder
   that throws with an explanation; the runner's scoped override shadows it during an execution. A
   service that must work in both a request and a job must not depend on `JobContext` directly.

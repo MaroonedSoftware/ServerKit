@@ -124,6 +124,9 @@ export class PgBossJobRunner extends JobRunner {
    */
   defaultWorkerPolicy?: JobWorkerPolicy;
 
+  /** Whether {@link start} has attached its pg-boss `error` listener, so a restart does not add another. */
+  private listeningForErrors = false;
+
   /**
    * Creates a new PgBossJobRunner instance.
    *
@@ -145,11 +148,16 @@ export class PgBossJobRunner extends JobRunner {
   /**
    * Starts the job runner and begins processing registered jobs.
    *
+   * Logs every `error` event pg-boss emits, from before pg-boss starts. A dropped
+   * pooled connection or a failed maintenance pass arrives that way, and Node ends
+   * the process when an `error` event has no listener.
+   *
    * For each registered job, this method:
    * 1. Resolves the effective queue policy (the runner's {@link defaultQueuePolicy}
    *    merged with the registration's own policy, if any)
-   * 2. Auto-creates any dead-letter queue the policy references, before the queue
-   *    that references it
+   * 2. Ensures any dead-letter queue the policy references, before the queue that
+   *    references it: with its own policy when it is itself registered, and as a
+   *    plain queue otherwise
    * 3. Creates the queue with the policy's options if it doesn't exist, or updates
    *    an existing queue to match; when no policy applies, the queue is created
    *    with the name only (unchanged pre-policy behavior)
@@ -185,23 +193,22 @@ export class PgBossJobRunner extends JobRunner {
       this.assertWorkerPolicy(name, this.resolveWorkerPolicy(registration));
     }
 
+    // pg-boss re-emits pool, maintenance, and worker errors as `error` events, and it
+    // recovers from them itself. Unhandled, one would take the whole process down.
+    // Never removed: pg-boss can still emit while it is stopping.
+    if (!this.listeningForErrors) {
+      this.listeningForErrors = true;
+      this.pgboss.on('error', error => this.logger.error(error));
+    }
+
     await this.pgboss.start();
 
-    // Tracks queues we have already ensured exist during this start pass, so a
-    // dead-letter queue referenced by several policies is only created once.
-    const ensured = new Set<string>();
+    // How far each queue has got during this start pass, so a dead-letter queue
+    // referenced by several policies is only ensured once.
+    const progress = new Map<string, 'pending' | 'done'>();
 
     for (const [name, registration] of this.registrations.entries()) {
-      const policy = this.resolvePolicy(registration);
-
-      // A dead-letter queue must exist before a queue that references it is
-      // created, so ensure it first (as a plain queue) when it is not itself a
-      // registered queue that a later iteration would create.
-      if (policy?.deadLetter) {
-        await this.ensureQueue(policy.deadLetter, undefined, ensured);
-      }
-
-      await this.ensureQueue(name, policy, ensured);
+      await this.ensureQueue(name, progress);
 
       let identifier;
       if (isPgBossJobRegistration(registration)) {
@@ -331,23 +338,52 @@ export class PgBossJobRunner extends JobRunner {
   }
 
   /**
-   * Ensures a queue exists and, when a policy is supplied, that its retry and
+   * Ensures a queue, and first the dead-letter queue its policy references, which
+   * pg-boss requires to exist already. A registered queue always gets its own
+   * policy, whether it is reached through its registration or through a queue that
+   * dead-letters into it; an unregistered one is created plain.
+   *
+   * @param name - The queue name to ensure.
+   * @param progress - How far each queue has got during this start pass (mutated).
+   * @internal
+   */
+  private async ensureQueue(name: string, progress: Map<string, 'pending' | 'done'>): Promise<void> {
+    if (progress.has(name)) {
+      return;
+    }
+    progress.set(name, 'pending');
+
+    const policy = this.registrations.has(name) ? this.resolvePolicy(this.registrations.get(name)) : undefined;
+    // A `deadLetter` in `defaultQueuePolicy` reaches the dead-letter queue's own registration
+    // too. pg-boss refuses a queue that dead-letters into itself, so that reference is dropped.
+    const deadLetter = policy?.deadLetter === name ? undefined : policy?.deadLetter;
+
+    if (deadLetter) {
+      if (progress.get(deadLetter) === 'pending') {
+        // Two queues dead-letter into each other. The other one is waiting on this one, so
+        // create it plain for now; its policy is applied when its own turn finishes.
+        await this.applyQueue(deadLetter, undefined);
+      } else {
+        await this.ensureQueue(deadLetter, progress);
+      }
+    }
+
+    await this.applyQueue(name, policy && { ...policy, deadLetter });
+    progress.set(name, 'done');
+  }
+
+  /**
+   * Makes one queue exist and, when a policy is supplied, its retry and
    * dead-letter options match. Creates the queue (with options) when absent, and
    * updates an existing queue's options when a policy is given. When no policy
    * option resolves, an absent queue is created with the name only — byte-for-byte
    * the pre-policy behavior — and an existing queue is left untouched.
    *
-   * @param name - The queue name to ensure.
+   * @param name - The queue name.
    * @param policy - The effective policy, or `undefined` for none.
-   * @param ensured - Names already ensured during this start pass (mutated).
    * @internal
    */
-  private async ensureQueue(name: string, policy: JobQueuePolicy | undefined, ensured: Set<string>): Promise<void> {
-    if (ensured.has(name)) {
-      return;
-    }
-    ensured.add(name);
-
+  private async applyQueue(name: string, policy: JobQueuePolicy | undefined): Promise<void> {
     const options = policy ? this.toQueueOptions(policy) : undefined;
     const queue = await this.pgboss.getQueue(name);
 

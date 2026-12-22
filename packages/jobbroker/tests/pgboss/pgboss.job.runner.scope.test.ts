@@ -69,6 +69,7 @@ describe('PgBossJobRunner scoping (real container)', () => {
     observed.length = 0;
 
     mockPgBoss = {
+      on: vi.fn(),
       start: vi.fn().mockResolvedValue(undefined),
       getQueue: vi.fn().mockResolvedValue(null),
       createQueue: vi.fn().mockResolvedValue(undefined),
