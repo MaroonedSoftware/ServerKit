@@ -31,6 +31,12 @@ describe('verifyWhatsAppSignature', () => {
     expectFailure(() => verifyWhatsAppSignature({ appSecret: SECRET, rawBody, signature: signBody(rawBody, 'other-secret') }), 'invalid_signature');
   });
 
+  it.each(['', '   ', undefined])('fails closed when the app secret is %j, however the request is signed', appSecret => {
+    const verify = (signature: string | undefined) => () => verifyWhatsAppSignature({ appSecret: appSecret as string, rawBody: 'x', signature });
+    expectFailure(verify(signBody('x', appSecret ?? '')), 'missing_app_secret');
+    expectFailure(verify(undefined), 'missing_app_secret');
+  });
+
   it('rejects a missing signature', () => {
     expectFailure(() => verifyWhatsAppSignature({ appSecret: SECRET, rawBody: 'x', signature: undefined }), 'missing_signature');
   });

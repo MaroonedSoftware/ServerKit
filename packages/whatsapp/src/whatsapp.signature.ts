@@ -6,7 +6,7 @@ import { WhatsAppError } from './whatsapp.error.js';
  * verification fails. Useful for callers that want to log structured reasons
  * without pattern-matching on error messages.
  */
-export type WhatsAppSignatureFailureReason = 'missing_signature' | 'invalid_signature';
+export type WhatsAppSignatureFailureReason = 'missing_app_secret' | 'missing_signature' | 'invalid_signature';
 
 /** Header carrying the `sha256=`-prefixed payload HMAC Meta sends with each webhook. */
 export const WHATSAPP_SIGNATURE_HEADER = 'X-Hub-Signature-256';
@@ -34,6 +34,9 @@ export type VerifyWhatsAppSignatureInput = {
  * Pure: no request/context coupling. The caller extracts the header and raw body
  * from whatever transport it's using and passes them in.
  *
+ * A blank `appSecret` is refused before anything else (`missing_app_secret`): an unset
+ * environment variable would otherwise accept a signature made with an empty key.
+ *
  * @throws {@link WhatsAppError} on any failure. The error's
  *   `internalDetails.reason` is one of {@link WhatsAppSignatureFailureReason};
  *   map to HTTP 401 at the route boundary.
@@ -53,6 +56,13 @@ export type VerifyWhatsAppSignatureInput = {
  */
 export const verifyWhatsAppSignature = (input: VerifyWhatsAppSignatureInput): void => {
   const { appSecret, rawBody, signature } = input;
+
+  // An HMAC under an empty key is one anybody can compute, so a blank secret verifies nothing.
+  if (!appSecret?.trim()) {
+    throw new WhatsAppError('WhatsApp signature verification needs WhatsAppConfig.appSecret, which is not set').withInternalDetails({
+      reason: 'missing_app_secret' satisfies WhatsAppSignatureFailureReason,
+    });
+  }
 
   if (!signature) {
     throw new WhatsAppError('WhatsApp request missing X-Hub-Signature-256 header').withInternalDetails({

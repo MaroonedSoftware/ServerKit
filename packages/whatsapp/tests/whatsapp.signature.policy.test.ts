@@ -53,6 +53,11 @@ describe('WhatsAppSignaturePolicy', () => {
     await expectDenied(result, 'invalid_signature');
   });
 
+  it('denies, failing closed, when the app secret is blank', async () => {
+    const context = { ...makeContext('x', signBody('x', '')), options: { appSecret: '' } };
+    await expectDenied(await new WhatsAppSignaturePolicy().evaluate(context, envelope), 'missing_app_secret');
+  });
+
   it('denies a missing signature header', async () => {
     const result = await evaluate('x', undefined);
     await expectDenied(result, 'missing_signature');
