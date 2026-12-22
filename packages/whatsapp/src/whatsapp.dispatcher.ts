@@ -164,6 +164,9 @@ export class WhatsAppDispatcher {
       if (outcome.status === 'dropped') {
         this.logger.warn('WhatsApp message dead-lettered after repeated failures', { key, attempts: outcome.attempts });
       }
+      if (outcome.status === 'processed' && outcome.recordError) {
+        this.logger.warn('WhatsApp message was handled, but could not be recorded as handled', { key, error: outcome.recordError });
+      }
       return;
     }
 
@@ -191,6 +194,9 @@ export class WhatsAppDispatcher {
       const outcome = await options.idempotency.deduplicate(key, work);
       if (outcome.status === 'dropped') {
         this.logger.warn('WhatsApp status dead-lettered after repeated failures', { key, attempts: outcome.attempts });
+      }
+      if (outcome.status === 'processed' && outcome.recordError) {
+        this.logger.warn('WhatsApp status was handled, but could not be recorded as handled', { key, error: outcome.recordError });
       }
       return;
     }

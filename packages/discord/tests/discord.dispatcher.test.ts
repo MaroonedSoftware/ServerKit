@@ -176,6 +176,25 @@ describe('DiscordDispatcher.dispatchInteraction', () => {
       expect(logger.warn).toHaveBeenCalled();
     });
 
+    it('returns the response, and logs, when a handled interaction could not be recorded', async () => {
+      const { dispatcher, interactions, logger } = makeDispatcher();
+      const response = { type: InteractionCallbackType.CHANNEL_MESSAGE_WITH_SOURCE, data: { content: 'ok' } };
+      interactions.set('command:deploy', { handle: vi.fn().mockResolvedValue(response) });
+      const recordError = new Error('redis down');
+      const idempotency: IdempotencyStore = { deduplicate: async (_key, work) => ({ status: 'processed', result: await work(), recordError }) };
+
+      const result = await dispatcher.dispatchInteraction(
+        { ...base, type: InteractionType.APPLICATION_COMMAND, data: { name: 'deploy' } },
+        { idempotency },
+      );
+
+      expect(result).toEqual(response);
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('could not be recorded'), {
+        key: 'discord:interaction:i1',
+        error: recordError,
+      });
+    });
+
     it('is unchanged from the no-options path when idempotency is omitted', async () => {
       const { dispatcher, interactions } = makeDispatcher();
       const handler = { handle: vi.fn().mockResolvedValue({ type: InteractionCallbackType.CHANNEL_MESSAGE_WITH_SOURCE, data: { content: 'ok' } }) };

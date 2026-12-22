@@ -105,7 +105,9 @@ const outcome = await store.deduplicate(`slack:event:${eventId}`, async () => {
 
 switch (outcome.status) {
   case 'processed':
-    /* ran; outcome.result holds the return value */ break;
+    /* ran; outcome.result holds the return value */
+    if (outcome.recordError) logger.warn('completion was not recorded', outcome.recordError);
+    break;
   case 'duplicate':
     /* already claimed elsewhere — skip, still ack the source */ break;
   case 'dropped':
@@ -114,6 +116,8 @@ switch (outcome.status) {
 ```
 
 `deduplicate(key, work, options?)` claims the key (short-lived in-flight marker via `add`), runs `work`, then records a completed marker retained for `retentionTtl`. If `work` throws, the claim is released so the source's next redelivery can retry — until the failure count reaches `maxAttempts`, at which point the key is dead-lettered (`dropped`) rather than reprocessed forever.
+
+A cache error never changes what happened to `work`. Once `work` has succeeded the outcome is `processed`; if the completed marker still cannot be written after three tries, the outcome carries `recordError` and the in-flight claim stays until `inFlightTtl` runs out. Ack success as usual, and log it. If `work` failed, its own error is thrown. An error while claiming, before `work` runs, is thrown so that the source redelivers.
 
 | Option         | Default   | Purpose                                                                             |
 | -------------- | --------- | ----------------------------------------------------------------------------------- |

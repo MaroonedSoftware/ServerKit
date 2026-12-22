@@ -138,6 +138,19 @@ describe('TelegramDispatcher.dispatchUpdate', () => {
     expect(handler.handle).toHaveBeenCalledOnce();
   });
 
+  it('logs, and still resolves, when a handled update could not be recorded', async () => {
+    const { dispatcher, updates, logger } = makeDispatcher();
+    const handler = { handle: vi.fn() };
+    updates.set('message', handler);
+    const recordError = new Error('redis down');
+    const idempotency: IdempotencyStore = { deduplicate: async (_key, work) => ({ status: 'processed', result: await work(), recordError }) };
+
+    await dispatcher.dispatchUpdate({ update_id: 202, message: message('hello') }, { idempotency });
+
+    expect(handler.handle).toHaveBeenCalledOnce();
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('could not be recorded'), { key: 'telegram:update:202', error: recordError });
+  });
+
   it('routes every delivery when idempotency is not provided (unchanged behaviour)', async () => {
     const { dispatcher, updates } = makeDispatcher();
     const handler = { handle: vi.fn() };
