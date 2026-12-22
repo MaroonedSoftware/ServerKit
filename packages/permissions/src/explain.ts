@@ -2,6 +2,19 @@ import type { AuthorizationModel, UsersetExpr } from './dsl.js';
 import { type ObjectRef, type RelationTuple, type SubjectRef, formatSubject } from './tuple.js';
 import type { PermissionsTupleRepository } from './tuples.repository.js';
 import { type CheckOptions, resolveMaxDepth } from './check.options.js';
+import {
+  ALLOW,
+  type CheckFrame,
+  CheckMemo,
+  type CheckOutcome,
+  DENY,
+  UNKNOWN,
+  both,
+  either,
+  parentDefines,
+  stepKey,
+  without,
+} from './check.outcome.js';
 import { readDirect, readParentEdges } from './check.reads.js';
 
 /**
@@ -72,6 +85,12 @@ export interface ExclusionTrace {
   kind: 'exclusion';
   base: CheckTrace;
   subtract: CheckTrace;
+  /**
+   * Set when the exclusion denied because `subtract` could not be decided: it
+   * hit the depth cap, or it depends on this exclusion's own answer. Without it,
+   * an allowed `base` beside a disallowed `subtract` would look like a grant.
+   */
+  inconclusive?: true;
   allowed: boolean;
 }
 
@@ -109,12 +128,14 @@ interface ExplainCtx {
   model: AuthorizationModel;
   repo: PermissionsTupleRepository;
   maxDepth: number;
-  memo: Map<string, boolean>;
-  visiting: Set<string>;
+  memo: CheckMemo;
 }
 
-const memoKey = (object: ObjectRef, relation: string, subject: SubjectRef): string =>
-  `${object.namespace}:${object.id}.${relation}@${formatSubject(subject)}`;
+/** A trace node and the three-valued outcome behind its `allowed`. */
+interface Traced<T extends CheckTrace = CheckTrace> {
+  trace: T;
+  outcome: CheckOutcome;
+}
 
 /**
  * Trace a permission check and return the full decision tree without
@@ -141,29 +162,29 @@ export const explain = async (
   subject: SubjectRef,
   options: CheckOptions = {},
 ): Promise<ExplainResult> => {
-  const ctx: ExplainCtx = { model, repo, maxDepth: resolveMaxDepth(options), memo: new Map(), visiting: new Set() };
-  const trace = await traceCheck(ctx, object, relationOrPermission, subject, 0);
+  const ctx: ExplainCtx = { model, repo, maxDepth: resolveMaxDepth(options), memo: new CheckMemo() };
+  const { trace } = await traceCheck(ctx, object, relationOrPermission, subject, 0);
   return { object, relation: relationOrPermission, subject, allowed: trace.allowed, trace };
 };
 
-const traceCheck = async (ctx: ExplainCtx, object: ObjectRef, relOrPerm: string, subject: SubjectRef, depth: number): Promise<CheckTrace> => {
-  if (depth > ctx.maxDepth) return { kind: 'maxDepth', depth, allowed: false };
+const traceCheck = async (ctx: ExplainCtx, object: ObjectRef, relOrPerm: string, subject: SubjectRef, depth: number): Promise<Traced> => {
+  if (depth > ctx.maxDepth) return { trace: { kind: 'maxDepth', depth, allowed: false }, outcome: UNKNOWN };
 
-  const key = memoKey(object, relOrPerm, subject);
-  const cached = ctx.memo.get(key);
-  if (cached !== undefined) return { kind: 'cached', key, allowed: cached };
-  if (ctx.visiting.has(key)) return { kind: 'cycle', key, allowed: false };
+  const key = stepKey(object, relOrPerm, subject);
+  const cached = ctx.memo.recall(key, depth);
+  if (cached !== undefined) return { trace: { kind: 'cached', key, allowed: cached.answer === 'allow' }, outcome: cached };
+  const cycle = ctx.memo.cycle(key);
+  if (cycle !== undefined) return { trace: { kind: 'cycle', key, allowed: false }, outcome: cycle };
 
-  ctx.visiting.add(key);
-  let trace: CheckTrace;
+  const frame = ctx.memo.enter(key, depth);
   try {
     const expr = ctx.model.resolve(object.namespace, relOrPerm);
-    trace = await traceExpr(ctx, object, relOrPerm, expr, subject, depth);
-  } finally {
-    ctx.visiting.delete(key);
+    const { trace, outcome } = await traceExpr(ctx, object, relOrPerm, expr, subject, frame);
+    return { trace, outcome: ctx.memo.leave(frame, outcome) };
+  } catch (error) {
+    ctx.memo.abandon(frame);
+    throw error;
   }
-  ctx.memo.set(key, trace.allowed);
-  return trace;
 };
 
 const traceExpr = async (
@@ -172,91 +193,127 @@ const traceExpr = async (
   relation: string,
   expr: UsersetExpr,
   subject: SubjectRef,
-  depth: number,
-): Promise<CheckTrace> => {
+  frame: CheckFrame,
+): Promise<Traced> => {
   switch (expr.kind) {
     case 'direct':
-      return traceDirect(ctx, object, relation, subject, depth);
+      return traceDirect(ctx, object, relation, subject, frame.depth);
 
     case 'computed': {
-      const child = await traceCheck(ctx, object, expr.relation, subject, depth + 1);
-      return { kind: 'computed', relation: expr.relation, child, allowed: child.allowed };
+      const { trace: child, outcome } = await traceCheck(ctx, object, expr.relation, subject, frame.depth + 1);
+      return { trace: { kind: 'computed', relation: expr.relation, child, allowed: child.allowed }, outcome };
     }
 
     case 'tupleToUserset': {
       const parents = await readParentEdges(ctx.model, ctx.repo, object, expr.tupleRelation);
       const results: Array<{ parent: ObjectRef; trace: CheckTrace }> = [];
+      let outcome = DENY;
       for (const p of parents) {
-        const t = await traceCheck(ctx, p, expr.computedRelation, subject, depth + 1);
-        results.push({ parent: p, trace: t });
+        if (!parentDefines(ctx.model, p, expr.computedRelation)) continue;
+        const t = await traceCheck(ctx, p, expr.computedRelation, subject, frame.depth + 1);
+        results.push({ parent: p, trace: t.trace });
+        outcome = either(outcome, t.outcome);
       }
       return {
-        kind: 'tupleToUserset',
-        tupleRelation: expr.tupleRelation,
-        computedRelation: expr.computedRelation,
-        parents: results,
-        allowed: results.some(r => r.trace.allowed),
+        trace: {
+          kind: 'tupleToUserset',
+          tupleRelation: expr.tupleRelation,
+          computedRelation: expr.computedRelation,
+          parents: results,
+          allowed: outcome.answer === 'allow',
+        },
+        outcome,
       };
     }
 
     case 'union': {
       const children: CheckTrace[] = [];
-      for (const c of expr.children) children.push(await traceExpr(ctx, object, relation, c, subject, depth));
-      return { kind: 'union', children, allowed: children.some(c => c.allowed) };
+      let outcome = DENY;
+      for (const c of expr.children) {
+        const t = await traceExpr(ctx, object, relation, c, subject, frame);
+        children.push(t.trace);
+        outcome = either(outcome, t.outcome);
+      }
+      return { trace: { kind: 'union', children, allowed: outcome.answer === 'allow' }, outcome };
     }
 
     case 'intersection': {
       const children: CheckTrace[] = [];
-      for (const c of expr.children) children.push(await traceExpr(ctx, object, relation, c, subject, depth));
-      return { kind: 'intersection', children, allowed: children.every(c => c.allowed) };
+      let outcome = ALLOW;
+      for (const c of expr.children) {
+        const t = await traceExpr(ctx, object, relation, c, subject, frame);
+        children.push(t.trace);
+        outcome = both(outcome, t.outcome);
+      }
+      return { trace: { kind: 'intersection', children, allowed: outcome.answer === 'allow' }, outcome };
     }
 
     case 'exclusion': {
-      const base = await traceExpr(ctx, object, relation, expr.base, subject, depth);
-      const subtract = await traceExpr(ctx, object, relation, expr.subtract, subject, depth);
-      return { kind: 'exclusion', base, subtract, allowed: base.allowed && !subtract.allowed };
+      const base = await traceExpr(ctx, object, relation, expr.base, subject, frame);
+      const subtract = await traceExpr(ctx, object, relation, expr.subtract, subject, frame);
+      const outcome = without(base.outcome, subtract.outcome, frame.position);
+      const inconclusive = base.trace.allowed && outcome.answer === 'unknown';
+      return {
+        trace: {
+          kind: 'exclusion',
+          base: base.trace,
+          subtract: subtract.trace,
+          ...(inconclusive ? { inconclusive } : {}),
+          allowed: outcome.answer === 'allow',
+        },
+        outcome,
+      };
     }
   }
 };
 
-const traceDirect = async (ctx: ExplainCtx, object: ObjectRef, relation: string, subject: SubjectRef, depth: number): Promise<DirectTrace> => {
+const traceDirect = async (
+  ctx: ExplainCtx,
+  object: ObjectRef,
+  relation: string,
+  subject: SubjectRef,
+  depth: number,
+): Promise<Traced<DirectTrace>> => {
   const stored = await readDirect(ctx.model, ctx.repo, object, relation);
   let matched: RelationTuple | undefined;
   let usersetChild: CheckTrace | undefined;
-  let allowed = false;
+  let outcome = DENY;
 
   for (const t of stored) {
     if (subject.kind === 'concrete' && t.subject.kind === 'concrete' && t.subject.namespace === subject.namespace && t.subject.id === subject.id) {
       matched = t;
-      allowed = true;
+      outcome = ALLOW;
       break;
     }
     if (t.subject.kind === 'wildcard' && subject.kind === 'concrete' && t.subject.namespace === subject.namespace) {
       matched = t;
-      allowed = true;
+      outcome = ALLOW;
       break;
     }
     if (t.subject.kind === 'userset') {
       const parent: ObjectRef = { namespace: t.subject.namespace, id: t.subject.id };
       const child = await traceCheck(ctx, parent, t.subject.relation, subject, depth + 1);
-      if (child.allowed) {
+      outcome = either(outcome, child.outcome);
+      if (outcome.answer === 'allow') {
         matched = t;
-        usersetChild = child;
-        allowed = true;
+        usersetChild = child.trace;
         break;
       }
     }
   }
 
   return {
-    kind: 'direct',
-    object,
-    relation,
-    subject,
-    tuplesExamined: stored,
-    matched,
-    usersetChild,
-    allowed,
+    trace: {
+      kind: 'direct',
+      object,
+      relation,
+      subject,
+      tuplesExamined: stored,
+      matched,
+      usersetChild,
+      allowed: outcome.answer === 'allow',
+    },
+    outcome,
   };
 };
 
@@ -290,7 +347,7 @@ export const formatTrace = (trace: CheckTrace, indent = 0): string => {
     case 'intersection':
       return `${pad}${mark} intersection\n${trace.children.map(c => formatTrace(c, indent + 1)).join('\n')}`;
     case 'exclusion':
-      return `${pad}${mark} exclusion\n${pad}  base:\n${formatTrace(trace.base, indent + 2)}\n${pad}  subtract:\n${formatTrace(trace.subtract, indent + 2)}`;
+      return `${pad}${mark} exclusion${trace.inconclusive ? ' (subtract undecided, denied)' : ''}\n${pad}  base:\n${formatTrace(trace.base, indent + 2)}\n${pad}  subtract:\n${formatTrace(trace.subtract, indent + 2)}`;
     case 'cycle':
       return `${pad}✗ cycle at ${trace.key}`;
     case 'maxDepth':

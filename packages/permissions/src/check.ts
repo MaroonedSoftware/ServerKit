@@ -1,6 +1,19 @@
 import type { AuthorizationModel, UsersetExpr } from './dsl.js';
 import type { PermissionsTupleRepository } from './tuples.repository.js';
-import { type ObjectRef, type SubjectRef, formatSubject } from './tuple.js';
+import type { ObjectRef, SubjectRef } from './tuple.js';
+import {
+  ALLOW,
+  type CheckFrame,
+  CheckMemo,
+  type CheckOutcome,
+  DENY,
+  UNKNOWN,
+  both,
+  either,
+  parentDefines,
+  stepKey,
+  without,
+} from './check.outcome.js';
 import { readDirect, readParentEdges } from './check.reads.js';
 import { type CheckOptions, DEFAULT_MAX_DEPTH, resolveMaxDepth, toCheckOptions } from './check.options.js';
 import { type CheckMetrics, type CheckMetricsSink, newCheckMetrics, noopMetricsSink } from './check.metrics.js';
@@ -11,13 +24,9 @@ interface CheckCtx {
   model: AuthorizationModel;
   repo: PermissionsTupleRepository;
   maxDepth: number;
-  memo: Map<string, boolean>; // per-request cache
-  visiting: Set<string>; // cycle guard
+  memo: CheckMemo; // per-request cache and cycle guard
   metrics: CheckMetrics;
 }
-
-const memoKey = (object: ObjectRef, relation: string, subject: SubjectRef): string =>
-  `${object.namespace}:${object.id}.${relation}@${formatSubject(subject)}`;
 
 /**
  * Evaluate whether `subject` satisfies `relationOrPermission` on `object`
@@ -26,9 +35,10 @@ const memoKey = (object: ObjectRef, relation: string, subject: SubjectRef): stri
  * parents, and short-circuits on the first allow.
  *
  * Each call gets a fresh per-request memo and cycle guard. Recursion is
- * capped at {@link CheckOptions.maxDepth} (default 32). Exceeding it returns `false` and
- * sets {@link CheckMetrics.hitMaxDepth}. That `false` is indistinguishable from
- * a genuine denial here; use {@link checkDetailed} when the difference matters.
+ * capped at {@link CheckOptions.maxDepth} (default 32). A branch that exceeds it grants
+ * nothing, and an exclusion whose subtracted side exceeds it denies. Hitting the cap
+ * sets {@link CheckMetrics.hitMaxDepth}. A resulting `false` is
+ * indistinguishable from a genuine denial here; use {@link checkDetailed} when the difference matters.
  *
  * @param model - Validated authorization model.
  * @param repo - Storage backend for relation tuples.
@@ -81,10 +91,12 @@ export interface CheckResult {
   /** Whether access is granted. */
   allowed: boolean;
   /**
-   * True when the evaluator hit its depth cap and gave up. `allowed` is `false`
-   * in that case, but it means "could not determine", not "denied" — a deep
-   * enough object hierarchy produces this, and treating it as an ordinary denial
-   * hides a modelling problem behind a 403.
+   * True when the evaluator hit its depth cap on some branch. With `allowed`
+   * false it means "could not determine", not "denied" — a deep enough object
+   * hierarchy produces this, and treating it as an ordinary denial hides a
+   * modelling problem behind a 403. `allowed` is true only when another branch
+   * granted access on its own; a branch cut short never grants, including as the
+   * subtracted side of an exclusion.
    */
   maxDepthExceeded: boolean;
   /** Counters for this Check, the same record handed to the metrics sink. */
@@ -138,12 +150,12 @@ export async function checkDetailed(
     model,
     repo,
     maxDepth: resolveMaxDepth(rest),
-    memo: new Map(),
-    visiting: new Set(),
+    memo: new CheckMemo(),
     metrics: newCheckMetrics(),
   };
   const start = performance.now();
-  const allowed = await checkInner(ctx, object, relationOrPermission, subject, 0);
+  const { answer } = await checkInner(ctx, object, relationOrPermission, subject, 0);
+  const allowed = answer === 'allow';
   ctx.metrics.durationMs = performance.now() - start;
   sink.record(ctx.metrics, {
     namespace: object.namespace,
@@ -153,31 +165,30 @@ export async function checkDetailed(
   return { allowed, maxDepthExceeded: ctx.metrics.hitMaxDepth, metrics: ctx.metrics };
 }
 
-const checkInner = async (ctx: CheckCtx, object: ObjectRef, relOrPerm: string, subject: SubjectRef, depth: number): Promise<boolean> => {
+const checkInner = async (ctx: CheckCtx, object: ObjectRef, relOrPerm: string, subject: SubjectRef, depth: number): Promise<CheckOutcome> => {
   if (depth > ctx.metrics.maxDepth) ctx.metrics.maxDepth = depth;
   if (depth > ctx.maxDepth) {
     ctx.metrics.hitMaxDepth = true;
-    return false;
+    return UNKNOWN;
   }
 
-  const key = memoKey(object, relOrPerm, subject);
-  const cached = ctx.memo.get(key);
+  const key = stepKey(object, relOrPerm, subject);
+  const cached = ctx.memo.recall(key, depth);
   if (cached !== undefined) {
     ctx.metrics.cacheHits++;
     return cached;
   }
-  if (ctx.visiting.has(key)) return false;
-  ctx.visiting.add(key);
+  const cycle = ctx.memo.cycle(key);
+  if (cycle !== undefined) return cycle;
 
-  let result: boolean;
+  const frame = ctx.memo.enter(key, depth);
   try {
     const expr = ctx.model.resolve(object.namespace, relOrPerm);
-    result = await evaluate(ctx, object, relOrPerm, expr, subject, depth);
-  } finally {
-    ctx.visiting.delete(key);
+    return ctx.memo.leave(frame, await evaluate(ctx, object, relOrPerm, expr, subject, frame));
+  } catch (error) {
+    ctx.memo.abandon(frame);
+    throw error;
   }
-  ctx.memo.set(key, result);
-  return result;
 };
 
 const evaluate = async (
@@ -186,67 +197,78 @@ const evaluate = async (
   relation: string,
   expr: UsersetExpr,
   subject: SubjectRef,
-  depth: number,
-): Promise<boolean> => {
+  frame: CheckFrame,
+): Promise<CheckOutcome> => {
   switch (expr.kind) {
     case 'direct':
-      return hasDirectTuple(ctx, object, relation, subject, depth);
+      return hasDirectTuple(ctx, object, relation, subject, frame.depth);
 
     case 'computed':
-      return checkInner(ctx, object, expr.relation, subject, depth + 1);
+      return checkInner(ctx, object, expr.relation, subject, frame.depth + 1);
 
     case 'tupleToUserset': {
-      const parents = await readParents(ctx, object, expr.tupleRelation);
-      for (const p of parents) {
-        if (await checkInner(ctx, p, expr.computedRelation, subject, depth + 1)) return true;
+      let outcome = DENY;
+      for (const p of await readParents(ctx, object, expr.tupleRelation)) {
+        if (!parentDefines(ctx.model, p, expr.computedRelation)) continue;
+        outcome = either(outcome, await checkInner(ctx, p, expr.computedRelation, subject, frame.depth + 1));
+        if (outcome.answer === 'allow') break;
       }
-      return false;
+      return outcome;
     }
 
-    case 'union':
+    case 'union': {
+      let outcome = DENY;
       for (const c of expr.children) {
-        if (await evaluate(ctx, object, relation, c, subject, depth)) return true;
+        outcome = either(outcome, await evaluate(ctx, object, relation, c, subject, frame));
+        if (outcome.answer === 'allow') break;
       }
-      return false;
+      return outcome;
+    }
 
-    case 'intersection':
+    case 'intersection': {
+      let outcome = ALLOW;
       for (const c of expr.children) {
-        if (!(await evaluate(ctx, object, relation, c, subject, depth))) return false;
+        outcome = both(outcome, await evaluate(ctx, object, relation, c, subject, frame));
+        if (outcome.answer === 'deny') break;
       }
-      return true;
+      return outcome;
+    }
 
-    case 'exclusion':
-      return (
-        (await evaluate(ctx, object, relation, expr.base, subject, depth)) && !(await evaluate(ctx, object, relation, expr.subtract, subject, depth))
-      );
+    case 'exclusion': {
+      const base = await evaluate(ctx, object, relation, expr.base, subject, frame);
+      if (base.answer === 'deny') return base;
+      return without(base, await evaluate(ctx, object, relation, expr.subtract, subject, frame), frame.position);
+    }
   }
 };
 
 const readParents = (ctx: CheckCtx, object: ObjectRef, tupleRelation: string): Promise<ObjectRef[]> =>
   readParentEdges(ctx.model, ctx.repo, object, tupleRelation, ctx.metrics);
 
-const hasDirectTuple = async (ctx: CheckCtx, object: ObjectRef, relation: string, subject: SubjectRef, depth: number): Promise<boolean> => {
+const hasDirectTuple = async (ctx: CheckCtx, object: ObjectRef, relation: string, subject: SubjectRef, depth: number): Promise<CheckOutcome> => {
   const stored = await readDirect(ctx.model, ctx.repo, object, relation, ctx.metrics);
 
+  let outcome = DENY;
   for (const t of stored) {
     // 1) exact match on a concrete subject
     if (subject.kind === 'concrete' && t.subject.kind === 'concrete' && t.subject.namespace === subject.namespace && t.subject.id === subject.id) {
-      return true;
+      return ALLOW;
     }
 
     // 2) wildcard tuple grants any concrete subject of that namespace
     if (t.subject.kind === 'wildcard' && subject.kind === 'concrete' && t.subject.namespace === subject.namespace) {
-      return true;
+      return ALLOW;
     }
 
     // 3) userset subject — recurse: does `subject` satisfy `t.subject.relation`
     // on the userset's object?
     if (t.subject.kind === 'userset') {
       const parentObj: ObjectRef = { namespace: t.subject.namespace, id: t.subject.id };
-      if (await checkInner(ctx, parentObj, t.subject.relation, subject, depth + 1)) return true;
+      outcome = either(outcome, await checkInner(ctx, parentObj, t.subject.relation, subject, depth + 1));
+      if (outcome.answer === 'allow') return outcome;
     }
   }
-  return false;
+  return outcome;
 };
 
 /**

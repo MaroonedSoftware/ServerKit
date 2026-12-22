@@ -202,8 +202,9 @@ console.log(formatTrace(result.trace));
   call `model.assertTuplesAllowed` yourself) or a tuple with a disallowed subject type will still
   grant access — a relation deliberately declared without `user.*` is otherwise still
   world-grantable by writing the tuple directly.
-- **Recursion is capped at `maxDepth`, 32 unless `CheckOptions.maxDepth` says otherwise.** Exceeding it makes `check()` return `false` and sets
-  `metrics.hitMaxDepth`. Through `check()` that is a silent deny: a deep hierarchy looks like "no
+- **Recursion is capped at `maxDepth`, 32 unless `CheckOptions.maxDepth` says otherwise.** A branch that
+  exceeds it grants nothing, an exclusion whose subtracted side exceeds it denies, and
+  `metrics.hitMaxDepth` is set. Through `check()` that is a silent deny: a deep hierarchy looks like "no
   permission", not like an error. Use `checkDetailed()` when the difference matters — its
   `maxDepthExceeded` flag separates "denied" from "could not determine". Pass the same options to
   `explain()` or it will not reproduce a depth-capped answer.
@@ -213,7 +214,9 @@ console.log(formatTrace(result.trace));
 - **`explain()` and `check()` can do very different amounts of work.** `explain()` does not
   short-circuit unions or intersections. The top-level `allowed` matches, but the cost does not.
 - **Cycles return `false`, not an error.** The visiting set detects them and emits a `CycleTrace`
-  in `explain()`; `check()` just denies.
+  in `explain()`; `check()` just denies. An exclusion whose subtracted side depends on the exclusion's
+  own answer also denies. `explain()` marks an exclusion that denied because its subtracted side was
+  undecided with `inconclusive: true`.
 - **`doc:*` tuples need `objectWildcard: true` on the relation, and Check enforces it.** Unlike
   `subjects`, this is not only a write-time rule: Check reads the `*` row only for opted-in
   relations, so a stray `doc:*.viewer@…` row on another relation grants nothing. Each opted-in
@@ -257,6 +260,7 @@ src/
   tuples.repository.ts      PermissionsTupleRepository abstract class
   in.memory.repository.ts   InMemoryTupleRepository
   check.ts                  The Check evaluator, __testing hook
+  check.outcome.ts          Three-valued outcomes, memo and cycle guard shared by check and explain (internal)
   check.reads.ts            Tuple and parent reads that add every-object rows (internal)
   check.options.ts          CheckOptions, default depth, option validation (internal, not in the barrel)
   explain.ts                Trace types, explain(), formatTrace()
@@ -276,6 +280,9 @@ Invariants a change must not break:
 - `check.ts` and `explain.ts` implement the same semantics twice, on purpose (one short-circuits,
   one does not). A change to evaluation rules must land in both, and `tests/explain.test.ts` should
   assert they agree on `allowed`.
+- **Only a settled `deny` may be negated.** A `deny` that leaned on the cycle guard is provisional, and a
+  capped branch is `unknown`; treating either as a plain `false` lets a banned subject through an
+  exclusion. `tests/check.outcome.test.ts` compares random group graphs with a fixpoint evaluation.
 - `AuthorizationModel` validation happens in the constructor. Keep it there — the guarantee is
   that a bad model fails at startup, never at Check time.
 - `PermissionsTupleRepository` and `CheckMetricsSink` must stay abstract classes, not interfaces,
