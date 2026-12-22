@@ -27,7 +27,7 @@ export type { AppConfigSourceFetchOptions } from './sources/app.config.source.fe
 
 // Resolvers
 export { AppConfigKeyedResolver } from './resolvers/app.config.resolver.keyed.js';
-export { AppConfigResolverEnv } from './resolvers/app.config.resolver.env.js';
+export { AppConfigResolverEnv, type AppConfigResolverEnvOptions } from './resolvers/app.config.resolver.env.js';
 
 // Pipeline passes
 export { resolveValues } from './resolve.js';

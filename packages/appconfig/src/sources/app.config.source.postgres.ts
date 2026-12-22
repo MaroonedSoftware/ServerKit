@@ -287,7 +287,13 @@ export class AppConfigSourcePostgres implements AppConfigSource {
   private async acquireListener(channel: string, onChange: () => void): Promise<() => void> {
     if ('pool' in this.source) {
       const client = await this.source.pool.connect();
-      await this.startListening(client, channel, onChange);
+      try {
+        await this.startListening(client, channel, onChange);
+      } catch (error) {
+        // Nobody holds a disposer yet, so an unreleased client would occupy a pool slot for good.
+        client.release(true);
+        throw error;
+      }
       return () => {
         client.removeAllListeners('notification');
         // Destroy (true) rather than return to the pool — see method note.
@@ -295,8 +301,14 @@ export class AppConfigSourcePostgres implements AppConfigSource {
       };
     }
 
-    const client = await this.connectedClient();
-    await this.startListening(client, channel, onChange);
+    const client = await this.newClient();
+    try {
+      await client.connect();
+      await this.startListening(client, channel, onChange);
+    } catch (error) {
+      await client.end().catch(() => {});
+      throw error;
+    }
     return () => {
       client.removeAllListeners('notification');
       void client.end().catch(() => {});
@@ -319,18 +331,6 @@ export class AppConfigSourcePostgres implements AppConfigSource {
     // Channel is configured (never user input); quote it to preserve case. LISTEN takes no
     // bind parameters.
     await client.query(`LISTEN "${channel}"`);
-  }
-
-  /**
-   * Builds and connects an owned `pg` {@link Client}. Owned mode only.
-   *
-   * @returns A connected client.
-   * @internal
-   */
-  private async connectedClient(): Promise<Client> {
-    const client = await this.newClient();
-    await client.connect();
-    return client;
   }
 
   /**

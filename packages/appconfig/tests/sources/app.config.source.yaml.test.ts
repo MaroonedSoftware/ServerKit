@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { existsSync, writeFileSync, unlinkSync, mkdirSync, rmdirSync } from 'node:fs';
+import { AppConfigBuilder } from '../../src/app.config.builder.js';
+import { stubSource } from '../source.stub.js';
 import { AppConfigSourceYaml } from '../../src/sources/app.config.source.yaml.js';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -120,14 +122,28 @@ tags:
       writeFileSync(testFile, '', 'utf8');
       const source = new AppConfigSourceYaml(testFile);
       const config = await source.load();
-      expect(config).toBeNull();
+      expect(config).toEqual({});
     });
 
     it('should handle YAML with only comments', async () => {
       writeFileSync(testFile, '# This is a comment\n# Another comment', 'utf8');
       const source = new AppConfigSourceYaml(testFile);
       const config = await source.load();
-      expect(config).toBeNull();
+      expect(config).toEqual({});
+    });
+
+    it.each(['port', '3000', 'true'])('rejects a document that is only the scalar %s', async text => {
+      writeFileSync(testFile, text, 'utf8');
+      await expect(new AppConfigSourceYaml(testFile).load()).rejects.toThrow('must contain an object at the top level');
+    });
+
+    it('keeps the layers before it when it holds only comments', async () => {
+      writeFileSync(testFile, '# nothing yet', 'utf8');
+      const config = await new AppConfigBuilder()
+        .addSource(stubSource({ load: async () => ({ port: 1 }) }))
+        .addSource(new AppConfigSourceYaml(testFile))
+        .buildSnapshot();
+      expect(config.toObject()).toEqual({ port: 1 });
     });
 
     it('should handle YAML with null values', async () => {

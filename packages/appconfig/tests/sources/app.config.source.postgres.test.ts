@@ -417,6 +417,23 @@ describe('AppConfigSourcePostgres', () => {
     });
   });
 
+  describe('watch() when LISTEN fails', () => {
+    it('closes the owned connection', async () => {
+      mockQuery.mockRejectedValue(new Error('permission denied'));
+      new AppConfigSourcePostgres(logger, { connection }, { notifyChannel: 'appconfig' }).watch(vi.fn());
+      await vi.waitFor(() => expect(logger.error).toHaveBeenCalled());
+      expect(mockEnd).toHaveBeenCalledTimes(1);
+    });
+
+    it('destroys the client it took from the pool', async () => {
+      mockQuery.mockRejectedValue(new Error('permission denied'));
+      const { pool, release } = makeFakePool();
+      new AppConfigSourcePostgres(logger, { pool } as never, { notifyChannel: 'appconfig' }).watch(vi.fn());
+      await vi.waitFor(() => expect(logger.error).toHaveBeenCalled());
+      expect(release).toHaveBeenCalledExactlyOnceWith(true);
+    });
+  });
+
   describe('watch() with an injected pool', () => {
     it('should check out a dedicated client, LISTEN, and destroy (not return) it on dispose', async () => {
       const { pool, release, end } = makeFakePool();

@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { AppConfigBuilder } from '../src/app.config.builder.js';
+import { stubSource } from './source.stub.js';
 import { AppConfigResolverEnv } from '../src/resolvers/app.config.resolver.env.js';
 
 const resolved = async (reference: string): Promise<unknown> => {
@@ -43,5 +45,24 @@ describe('AppConfigResolverEnv', () => {
     process.env.PORT_PART = '5432';
     delete process.env.VALUE;
     expect(await resolved('${env:HOST_PART}:${env:PORT_PART}${env:VALUE}')).toBe('db:5432');
+  });
+
+  describe("with missing: 'throw'", () => {
+    const strict = new AppConfigResolverEnv(undefined, { missing: 'throw' });
+
+    it('names the variable and the config path', async () => {
+      delete process.env.VALUE;
+      const build = new AppConfigBuilder()
+        .addSource(stubSource({ load: async () => ({ db: { password: 'x-${env:VALUE}' } }) }))
+        .addResolver(strict)
+        .buildSnapshot();
+      await expect(build).rejects.toThrow('Environment variable "VALUE" is not set, and the config value at "db.password" refers to it');
+    });
+
+    it('accepts a variable set to an empty string', async () => {
+      const owner = { key: '${env:VALUE}' };
+      await strict.resolve(owner.key, { owner, propertyPath: 'key' } as never);
+      expect(owner.key).toBe('');
+    });
   });
 });

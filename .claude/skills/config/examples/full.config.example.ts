@@ -28,7 +28,7 @@ export type ApplicationConfig = {
  *
  * 1. config.json: base values
  * 2. config.yaml: environment-specific overrides
- * 3. .env: local values, also copied into process.env (overwriting what is there by default)
+ * 3. .env: local values, also copied into process.env (keeping what is already there)
  * 4. process.env: nested on `__`, so SERVER__port=8080 becomes server.port. Keys are not case folded.
  *
  * Resolvers then replace placeholders in the merged result, and resolveReferences() runs last:

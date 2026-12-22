@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { buildConfigObject } from '../src/pipeline.js';
+import { AppConfigKeyedResolver } from '../src/resolvers/app.config.resolver.keyed.js';
+import { stubSource } from './source.stub.js';
 import type { AppConfigResolver } from '../src/app.config.resolver.js';
 import type { ObjectVisitorMeta } from '../src/object.visitor.js';
 
@@ -71,5 +73,38 @@ describe('buildConfigObject', () => {
   it('resolves references that span values introduced by different snapshots', async () => {
     const result = await buildConfigObject([{ host: 'db' }, { url: '${ref:host}/api' }], [], true);
     expect(result).toEqual({ host: 'db', url: 'db/api' });
+  });
+
+  it('leaves the snapshots as they were, so they can be resolved again', async () => {
+    const snapshots = [{ nested: { url: 'http://${ref:host}/', list: ['${ref:host}', { deep: '${ref:host}' }] } }, { host: 'a' }];
+    const before = structuredClone(snapshots);
+
+    const built = await buildConfigObject(snapshots, [], true);
+
+    expect(built.nested).toEqual({ url: 'http://a/', list: ['a', { deep: 'a' }] });
+    expect(snapshots).toEqual(before);
+  });
+
+  it('does not write into an object a resolver still holds', async () => {
+    const cached = { dsn: 'pg://${ref:host}' };
+    const resolver = new AppConfigKeyedResolver(stubSource({ get: async () => cached }), /\$\{v:([^}]+)\}/g);
+
+    const built = await buildConfigObject([{ host: 'a', db: '${v:db}' }], [resolver], true);
+
+    expect(built.db).toEqual({ dsn: 'pg://a' });
+    expect(cached).toEqual({ dsn: 'pg://${ref:host}' });
+  });
+
+  it('keeps functions and class instances as they are', async () => {
+    class Timeout {
+      constructor(readonly seconds: number) {}
+    }
+    const timeout = new Timeout(5);
+    const hook = () => 'called';
+
+    const built = await buildConfigObject([{ nested: { timeout, hook } }], [], false);
+
+    expect(built.nested).toEqual({ timeout, hook });
+    expect((built.nested as { timeout: Timeout }).timeout).toBe(timeout);
   });
 });

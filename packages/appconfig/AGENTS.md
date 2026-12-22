@@ -77,7 +77,7 @@ a database driver.
 | `AppConfigSourceDotenv`  | class | Options type `AppConfigSourceDotenvOptions`.                                                                                                               |
 | `AppConfigSourceEnv`     | class | Options type `AppConfigSourceEnvOptions`. The process environment as a layer — **not** the same thing as `AppConfigResolverEnv`. Snapshots by default.     |
 | `AppConfigSourceFetch`   | class | Options type `AppConfigSourceFetchOptions`.                                                                                                                |
-| `AppConfigResolverEnv`   | class | Default pattern `${env:KEY}`. **String-interpolating** — see Gotchas.                                                                                      |
+| `AppConfigResolverEnv`   | class | Default pattern `${env:KEY}`. **String-interpolating** — see Gotchas. Options type `AppConfigResolverEnvOptions` (`missing`).                              |
 | `AppConfigKeyedResolver` | class | `new AppConfigKeyedResolver(source: AppConfigSource, prefix: string \| RegExp)`. Generic `${scheme:KEY}` → `source.get(KEY)`. **Whole-value** replacement. |
 
 ### `.` — live configuration
@@ -220,11 +220,22 @@ See [.claude/skills/config](../../.claude/skills/config) for worked examples.
 - **A source's `get` returning `undefined` leaves the reference token in place**, unresolved and
   literal, rather than erroring. Some remote-backed sources throw instead. So a typo'd secret name
   can surface as the literal string `${aws:DB_PASSWROD}` in your config.
+- **`${env:NAME}` with the variable unset is an empty string by default.** Pass
+  `new AppConfigResolverEnv(undefined, { missing: 'throw' })` so a missing secret stops the boot
+  (or fails the reload) and is named in the error. A variable set to `''` counts as set.
+- **`AppConfigSourceDotenv` copies the file into `process.env`**, so `${env:KEY}` can read it, but it
+  keeps variables the process already had. `overrideProcessEnv: true` lets the file win;
+  `populateProcessEnv: false` leaves `process.env` alone. Values a dotenv source wrote itself are
+  updated on reload.
 - **`onChange` fires only on a structurally different value.** A reload that produces an identical
   config is silent, by design.
 - **A failed reload leaves the current config in place and rethrows.** Config never half-applies,
   but an unhandled rejection from a watch-triggered reload only reaches the logger you passed to
   `buildStore` / `AppConfigModule.create`. Pass one.
+- **Reloads are serialized.** Awaiting `store.reload()` from inside a source's `load` or a resolver
+  deadlocks, and a source that never settles blocks every later reload, so give remote calls a timeout.
+- **Snapshots are never written to.** `buildConfigObject` resolves tokens on copies. Keep it that way:
+  resolving in place once erased the `${…}` tokens, and rotated secrets were not picked up.
 - **Reload re-runs the _entire_ pipeline**, including every secret-manager resolver. A tight reload
   loop makes real API calls to AWS or GCP each time.
 - **`get(key, default)` has deliberately intricate typing.** On a loosely-typed config the default's

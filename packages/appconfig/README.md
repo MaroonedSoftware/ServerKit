@@ -97,7 +97,7 @@ Any string value across the merged config may contain `${scheme:KEY}` reference 
 ```typescript
 const config = await new AppConfigBuilder()
   .addSource(new AppConfigSourceJson('./config.json'))
-  .addSource(new AppConfigSourceDotenv('.env')) // populates process.env-style values for ${env:…}
+  .addSource(new AppConfigSourceDotenv('.env')) // also fills process.env, so ${env:…} can read its keys
   .addResolver(new AppConfigResolverEnv()) // ${env:…}
   .addResolver(new AppConfigResolverAwsSecrets('us-east-1')) // ${aws:…}
   .buildSnapshot();
@@ -198,7 +198,7 @@ description: |
 
 #### AppConfigSourceDotenv
 
-Loads environment variables from a `.env` file (parsed with `dotenv.parse`). It is a **pure** source — it returns the parsed variables as a config layer and does **not** mutate `process.env`. Like the other file sources it extends [`AppConfigSourceFile`](#custom-sources-and-resolvers): it ignores a missing file by default (`ignoreMissingFile`), honors `encoding`, and is watchable via `fs.watch`. The default path is `.env` in the current working directory.
+Loads environment variables from a `.env` file (parsed with `dotenv.parse`). It returns the parsed variables as a config layer and also copies them into `process.env`, so `${env:KEY}` can read a key that is only in the file. A variable the process already had, such as one passed to the container, is kept. Pass `overrideProcessEnv: true` to let the file win, or `populateProcessEnv: false` to leave `process.env` alone. Editing the file updates the values an earlier load copied. Like the other file sources it extends [`AppConfigSourceFile`](#custom-sources-and-resolvers): it ignores a missing file by default (`ignoreMissingFile`), honors `encoding`, and is watchable via `fs.watch`. The default path is `.env` in the current working directory.
 
 ```typescript
 // Load from default .env file
@@ -264,11 +264,13 @@ const nested = nestKeys(process.env as Record<string, unknown>, '__');
 
 Extends `AppConfigSourceFileOptions` (`ignoreMissingFile`, `encoding`) with:
 
-| Option              | Type             | Description                                                                                  |
-| ------------------- | ---------------- | -------------------------------------------------------------------------------------------- |
-| `groupSeparator`    | `string`         | Optional. When set, keys containing this string are split into nested objects (e.g. `'__'`). |
-| `ignoreMissingFile` | `boolean`        | Optional, defaults to `true`. Returns `{}` for a missing file instead of throwing.           |
-| `encoding`          | `BufferEncoding` | Optional, defaults to `'utf8'`.                                                              |
+| Option               | Type             | Description                                                                                  |
+| -------------------- | ---------------- | -------------------------------------------------------------------------------------------- |
+| `groupSeparator`     | `string`         | Optional. When set, keys containing this string are split into nested objects (e.g. `'__'`). |
+| `ignoreMissingFile`  | `boolean`        | Optional, defaults to `true`. Returns `{}` for a missing file instead of throwing.           |
+| `encoding`           | `BufferEncoding` | Optional, defaults to `'utf8'`.                                                              |
+| `populateProcessEnv` | `boolean`        | Optional, defaults to `true`. Copies the parsed variables into `process.env`.                |
+| `overrideProcessEnv` | `boolean`        | Optional, defaults to `false`. Lets the file replace variables the process already had.      |
 
 #### AppConfigSourceEnv
 
@@ -501,6 +503,9 @@ const resolver = new AppConfigResolverEnv();
 
 // Custom regex pattern
 const resolver = new AppConfigResolverEnv(/\$\{([^}]+)\}/g);
+
+// Fail when a referenced variable is not set, instead of using an empty string
+const resolver = new AppConfigResolverEnv(undefined, { missing: 'throw' });
 ```
 
 The resolver automatically attempts to parse resolved values as JSON, so numeric and boolean environment variables are converted to their proper types.
@@ -692,6 +697,8 @@ directly if you want that live `AppConfig` token without configuring any typed s
 ### Reloading
 
 A config is refreshed two ways, and both run the same rebuild:
+
+Reloads run one at a time, in the order they were asked for, so sources that change together do not overwrite each other. `reload()` waits for one already running, so do not await it from inside a source or resolver.
 
 1. **Application-driven** — you call `reload()` (on the module or the store). It re-loads **every**
    source and re-runs the pipeline (resolvers, then the optional `${ref:…}` pass). This is the path for

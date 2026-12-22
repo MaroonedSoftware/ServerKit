@@ -1,6 +1,23 @@
 import { AppConfigResolver } from '../app.config.resolver.js';
 import { ObjectVisitorMeta } from '../object.visitor.js';
 import { tryParseJson } from '../helpers.js';
+import { ServerkitError } from '@maroonedsoftware/errors';
+
+/**
+ * Options for {@link AppConfigResolverEnv}.
+ */
+export interface AppConfigResolverEnvOptions {
+  /**
+   * What a reference to a variable that is not set becomes.
+   *
+   * - `'empty'` (the default): an empty string, so a missing secret looks like a blank one.
+   * - `'throw'`: an error naming the variable and the config path, so the app does not start
+   *   (or, on a reload, keeps its current config).
+   *
+   * A variable set to an empty string is set, and is used as it is either way.
+   */
+  missing?: 'empty' | 'throw';
+}
 
 /** Parses `text`, unless that would change a number: `1.50`, `007` and long digit runs stay text. */
 const parsedValue = (text: string): unknown => {
@@ -32,6 +49,7 @@ const parsedValue = (text: string): unknown => {
  */
 export class AppConfigResolverEnv implements AppConfigResolver {
   private readonly prefix: RegExp;
+  private readonly missing: 'empty' | 'throw';
 
   /**
    * Creates a new AppConfigResolverEnv instance.
@@ -43,14 +61,17 @@ export class AppConfigResolverEnv implements AppConfigResolver {
    *   (`[^}]+`, not `.+`) so composed references like `${env:HOST}:${env:PORT}` match each
    *   reference separately instead of one greedy span with a garbage key. The pattern is
    *   always compiled with the `g` flag (required by `matchAll`).
+   * @param options - What to do about a variable that is not set.
    *
    * @example
    * ```typescript
    * const resolver1 = new AppConfigResolverEnv();
    * const resolver2 = new AppConfigResolverEnv(/\$\{([^}]+)\}/g); // ${KEY}
+   * const resolver3 = new AppConfigResolverEnv(undefined, { missing: 'throw' });
    * ```
    */
-  constructor(prefix: string | RegExp = /\$\{env:([^}]+)\}/g) {
+  constructor(prefix: string | RegExp = /\$\{env:([^}]+)\}/g, options: AppConfigResolverEnvOptions = {}) {
+    this.missing = options.missing ?? 'empty';
     const regex = typeof prefix === 'string' ? new RegExp(prefix) : prefix;
     // `resolve` uses `matchAll`, which throws on a non-global regex — always ensure `g`.
     this.prefix = regex.global ? regex : new RegExp(regex.source, `${regex.flags}g`);
@@ -73,6 +94,7 @@ export class AppConfigResolverEnv implements AppConfigResolver {
    * @param value - The string value containing environment variable references.
    * @param meta - Metadata about the value's location in the configuration object.
    * @returns A promise that resolves when the transformation is complete.
+   * @throws {ServerkitError} When a variable is not set and `missing` is `'throw'`.
    *
    * @example
    * ```typescript
@@ -87,6 +109,9 @@ export class AppConfigResolverEnv implements AppConfigResolver {
 
     let result = value;
     for (const [found, key] of matches) {
+      if (this.missing === 'throw' && process.env[key!] === undefined) {
+        throw new ServerkitError(`Environment variable "${key}" is not set, and the config value at "${meta.path}" refers to it`);
+      }
       // A function, because a replacement string gives `$&` and `$$` in the value their pattern meaning.
       result = result.replaceAll(found, () => process.env[key!] ?? '');
     }
