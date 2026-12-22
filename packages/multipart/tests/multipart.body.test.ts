@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 import { IncomingMessage } from 'node:http';
 import { MultipartBody, MAX_FILE_SIZE } from '../src/multipart.body.js';
 import { FileHandler, MultipartLimits } from '../src/types.js';
@@ -40,6 +40,12 @@ vi.mock('../src/busboy.wrapper.js', () => {
   return {
     BusboyWrapper: MockBusboyWrapper,
   };
+});
+
+// Test files share a worker (`isolate: false`): do not leave the mock behind for the real-HTTP suites.
+afterAll(() => {
+  vi.doUnmock('../src/busboy.wrapper.js');
+  vi.resetModules();
 });
 
 describe('MultipartBody', () => {
