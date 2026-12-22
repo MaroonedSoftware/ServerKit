@@ -70,6 +70,8 @@ const categoryFor = (type: AuthenticationAuditEvent['type']): AuditEventCategory
     case 'authenticator.validation.rate_limited':
     case 'authenticator.validation.replayed':
       return 'login';
+    case 'email.registration.locked':
+    case 'phone.registration.locked':
     case 'email.factor.created':
     case 'email.factor.deleted':
     case 'phone.factor.created':
@@ -113,6 +115,7 @@ const categoryFor = (type: AuthenticationAuditEvent['type']): AuditEventCategory
     case 'oidc.factor.deleted':
     case 'oauth2.linked.explicit':
     case 'oauth2.linked.auto':
+    case 'oauth2.link.rejected':
     case 'oauth2.factor.deleted':
     case 'saml.linked.explicit':
     case 'saml.linked.auto':

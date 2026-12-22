@@ -94,13 +94,13 @@ export class IoRedisCacheProvider implements CacheProvider {
   /**
    * Overwrites the value at `key`.
    * When `ttl` is provided the expiry is reset to that duration (`EX`, rounded up to whole
-   * seconds, min 1); otherwise the existing TTL is preserved via Redis `KEEPTTL`. The `XX`
-   * flag is combined with `KEEPTTL` so the write only applies when the key still exists — a
-   * key that has since expired must not be resurrected with no expiry.
+   * seconds, min 1); otherwise the existing TTL is preserved via Redis `KEEPTTL`. Both carry
+   * `XX`, so the write only applies when the key still exists: a key that has since expired or
+   * been deleted, such as a revoked session, must not be resurrected.
    */
   async update(key: string, value: string, ttl?: Duration): Promise<void> {
     if (ttl) {
-      await this.redis.set(key, value, 'EX', toExpirySeconds(ttl));
+      await this.redis.set(key, value, 'EX', toExpirySeconds(ttl), 'XX');
     } else {
       await this.redis.set(key, value, 'KEEPTTL', 'XX');
     }

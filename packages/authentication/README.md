@@ -578,6 +578,17 @@ const verifiedFactor = await emailFactors.verifyEmailChallenge(challengeId, subm
 - `EmailFactorRepository.isDomainInviteOnly(domain)` returns `true` (HTTP 403 — implement this to gate registration to allow-listed domains, e.g. workspaces that require an invite),
 - an active factor already exists for the email (HTTP 409).
 
+#### Limits on guessing codes
+
+Email and phone codes share two limits, both counted before the code is checked, so parallel guesses cannot get past them:
+
+- Five wrong codes (`maxVerificationAttempts`) destroy a challenge or a registration. The fifth answers HTTP 429 with `{ code: 'too many attempts' }`.
+- Twenty wrong codes in an hour (`maxAttemptsPerWindow`, `attemptWindow`) for one factor, or for one address or number being registered, refuse further codes with HTTP 429 without checking them. Requesting a new code does not reset this count. Correct codes are not counted, and magic links are exempt.
+
+The second limit means that someone who keeps requesting codes for an address and guessing wrong can block code sign-in to it for up to an hour. Rate-limit the route that issues codes, and offer another way to sign in.
+
+A code is valid only for the challenge it was sent with. Re-using a `registrationId` with a different address or method sends a new code and voids the old one.
+
 For the magic link flow, after the server has verified the link, return the page produced by `HtmlRedirectProvider.getRedirectHtml(redirectUrl)` instead of an HTTP redirect. The inline script defers navigation until `window.onload`, which sidesteps mail-client URL pre-fetchers (Outlook Safe Links, Gmail/Apple Mail link scanners, corporate proxies) that would otherwise burn the one-time token before the user clicks. The returned `nonce` must be echoed in a `Content-Security-Policy: script-src 'nonce-<nonce>'` header on the same response.
 
 ```typescript
@@ -665,7 +676,8 @@ Before this, an id-less start returned the open setup's secret to any session on
 
 ```typescript
 // Returns the verified factor. Throws HTTP 401 when the factor doesn't exist,
-// is inactive, or the code is invalid.
+// is inactive, or the code is invalid, and HTTP 429 after five wrong codes in the
+// window. A code is accepted once, whether TOTP or HOTP.
 const factor = await authenticatorFactors.validateFactor(user.id, factorId, submittedCode);
 ```
 
@@ -1272,9 +1284,12 @@ await recoveryOrchestrator.verifyChannel(challengeId, { channel: 'recoveryCode',
 ```
 
 The default `RecoveryAllowedPolicy` allows recovery when at least one eligible
-channel exists for the reason; `full_recovery` additionally requires either a
-`recoveryCode` channel or `recoveryAdminApproved: true` set on the policy
-context (the orchestrator passes the actor through; supply admin approval at
+channel exists for the reason. `full_recovery` additionally has to be completed
+with a recovery code: `email` and `phone` are denied with
+`full_recovery_requires_recovery_code`, unless `recoveryAdminApproved: true` is
+set on the policy context. The policy is asked again, with `channel` set, when a
+channel is issued and when it is verified, so a policy that replaces this one
+should check `channel` as well (the orchestrator passes the actor through; supply admin approval at
 the call site or by subclassing). Subclass and re-register under
 `'auth.recovery.allowed'` to layer org-level overrides.
 
@@ -1425,18 +1440,21 @@ minor release may add a member.
 
 Most events are ordinary traffic. These are not:
 
-| Event                                                  | Why it matters                                                     |
-| ------------------------------------------------------ | ------------------------------------------------------------------ |
-| `session.refresh_reuse_detected`                       | A refresh token was presented twice; the family is already revoked |
-| `session.refresh_reuse_within_grace` (a steady stream) | Reuse answered inside `refreshReuseGrace`; expected occasionally   |
-| `password.verify.rate_limited`                         | The lockout signal. Alert on the rate, not on one occurrence       |
-| `authenticator.validation.replayed`                    | A correct code reused. Interception rather than a typo             |
-| `recovery.channel.rejected` (`sub_challenge_mismatch`) | A proof from one account used on another's challenge               |
-| `recovery.initiated` with no `actorId`                 | An identifier that matched nobody. A run of these is enumeration   |
-| `recovery.sessions_not_revoked`                        | A misconfiguration: prior tokens survived a password reset         |
-| `mfa.failed` (`post_verification_mismatch`)            | A defence-in-depth trip, so a pre-check was bypassed               |
-| `oidc.linked.auto` / `oauth2.linked.auto`              | An account was joined on a trusted-email match alone               |
-| `fido.verification.failed` (`missing_counter`)         | Replay protection is off for that credential                       |
+| Event                                                                | Why it matters                                                        |
+| -------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `session.refresh_reuse_detected`                                     | A refresh token was presented twice; the family is already revoked    |
+| `session.refresh_reuse_within_grace` (a steady stream)               | Reuse answered inside `refreshReuseGrace`; expected occasionally      |
+| `password.verify.rate_limited`                                       | The lockout signal. Alert on the rate, not on one occurrence          |
+| `email.registration.locked` / `phone.registration.locked`            | Someone is guessing at the code for an address they cannot read       |
+| `email.challenge.failed` / `phone.challenge.failed` (`rate_limited`) | A factor is past its hourly limit on wrong codes                      |
+| `oauth2.link.rejected` / `oidc.link.rejected`                        | A signed-in user tried to link an identity that is on another account |
+| `authenticator.validation.replayed`                                  | A correct code reused. Interception rather than a typo                |
+| `recovery.channel.rejected` (`sub_challenge_mismatch`)               | A proof from one account used on another's challenge                  |
+| `recovery.initiated` with no `actorId`                               | An identifier that matched nobody. A run of these is enumeration      |
+| `recovery.sessions_not_revoked`                                      | A misconfiguration: prior tokens survived a password reset            |
+| `mfa.failed` (`post_verification_mismatch`)                          | A defence-in-depth trip, so a pre-check was bypassed                  |
+| `oidc.linked.auto` / `oauth2.linked.auto`                            | An account was joined on a trusted-email match alone                  |
+| `fido.verification.failed` (`missing_counter`)                       | Replay protection is off for that credential                          |
 
 **Failure handling.** A sink that throws is caught, logged as `audit.sink_failed`, and the operation
 continues, so an audit outage is not a login outage. Alert on that event or the outage is invisible.
@@ -1563,7 +1581,7 @@ A consent page that lets the user choose what to grant passes the choice as `con
 
 On the MCP route, validate bearer tokens for the resource with `lookupSessionFromJwt(token, false, resource)` and answer a 401 with `WWW-Authenticate: Bearer resource_metadata="${protectedResourceMetadataUrl(resource)}"`. Every other route passes no audience, so it refuses MCP tokens with no extra code.
 
-**Clients.** A `client_id` that is an https URL is a Client ID Metadata Document: the resolver fetches it without following redirects, caps its size, checks that its `client_id` equals the URL exactly, and caches it for its `max-age` (clamped to 60 seconds..24 hours). It refuses IP-literal and `localhost` hosts, and `allowHost` lets you restrict the rest; DNS rebinding is not defended. Dynamic clients expire 90 days after their last use; schedule `OAuthClientRepository.deleteExpired`, since Claude registers a new client per connection. Pre-registered confidential clients store `hashOAuthClientSecret(secret)`; `createOAuthClientSecret()` makes a show-once secret.
+**Clients.** A `client_id` that is an https URL is a Client ID Metadata Document: the resolver fetches it without following redirects, caps its size, checks that its `client_id` equals the URL exactly, and caches it for its `max-age` (clamped to 60 seconds..24 hours). It refuses IP-literal and `localhost` hosts, and `allowHost` lets you restrict the rest; DNS rebinding is not defended. A failed fetch is remembered for 30 seconds (`failureCacheTtl`), and concurrent requests for one document share a fetch. Dynamic clients expire 90 days after their last use; schedule `OAuthClientRepository.deleteExpired`, since Claude registers a new client per connection. Pre-registered confidential clients store `hashOAuthClientSecret(secret)`; `createOAuthClientSecret()` makes a show-once secret.
 
 **Redirect URIs** match exactly, except that a loopback URI (`http://localhost`, `http://127.0.0.1`, `http://[::1]`) matches on any port, as native apps require. Anything else must be https. The consent context reports the redirect host and whether every registered redirect is loopback, so the page can warn.
 
@@ -1697,22 +1715,25 @@ Abstract base class. Implement `verify(username: string, password: string): Prom
 
 Earlier versions kept the index as a JSON array under `auth_session_subject_{subject}`, rewritten on every change, which could lose a session when two writes for one subject overlapped. That key is still read (never written) until it expires, so sessions created before an upgrade stay visible to `revokeAllForSubject`.
 
+`revokeAllForSubject` also covers a request that overlaps it. A rotation in progress answers HTTP 401 instead of returning a new session, and an update in progress does not bring the session back. The second relies on `CacheProvider.update` never creating an entry, so a custom cache provider has to keep to that.
+
 ### `AuthenticationSession`
 
 Server-side session record stored in cache. Time fields are Luxon `DateTime` instances in your code; the service serializes them to Unix integers at the cache boundary.
 
-| Field            | Type                              | Description                                                                              |
-| ---------------- | --------------------------------- | ---------------------------------------------------------------------------------------- |
-| `sessionToken`   | `string`                          | Opaque session token, also embedded in issued JWTs as `sessionToken`.                    |
-| `subject`        | `string`                          | Subject identifier (typically a user id).                                                |
-| `issuedAt`       | `DateTime`                        | When the session was originally created.                                                 |
-| `expiresAt`      | `DateTime`                        | When the session expires.                                                                |
-| `lastAccessedAt` | `DateTime`                        | When the session was most recently accessed.                                             |
-| `factors`        | `AuthenticationSessionFactor[]`   | Factors satisfied during this session.                                                   |
-| `claims`         | `Record<string, unknown>`         | Arbitrary claims to embed in tokens issued from this session.                            |
-| `familyId`       | `string \| undefined`             | Refresh-token family this session belongs to. Carried across `rotateSession`.            |
-| `device`         | `SessionDevice \| undefined`      | Where the session began, when the application supplied it.                               |
-| `audience`       | `string \| string[] \| undefined` | The `aud` its tokens carry when not the service default. Carried across `rotateSession`. |
+| Field              | Type                              | Description                                                                                  |
+| ------------------ | --------------------------------- | -------------------------------------------------------------------------------------------- |
+| `sessionToken`     | `string`                          | Opaque session token, also embedded in issued JWTs as `sessionToken`.                        |
+| `subject`          | `string`                          | Subject identifier (typically a user id).                                                    |
+| `issuedAt`         | `DateTime`                        | When the session was originally created.                                                     |
+| `expiresAt`        | `DateTime`                        | When the session expires.                                                                    |
+| `lastAccessedAt`   | `DateTime`                        | When the session was most recently accessed.                                                 |
+| `factors`          | `AuthenticationSessionFactor[]`   | Factors satisfied during this session.                                                       |
+| `claims`           | `Record<string, unknown>`         | Arbitrary claims to embed in tokens issued from this session.                                |
+| `familyId`         | `string \| undefined`             | Refresh-token family this session belongs to. Carried across `rotateSession`.                |
+| `device`           | `SessionDevice \| undefined`      | Where the session began, when the application supplied it.                                   |
+| `audience`         | `string \| string[] \| undefined` | The `aud` its tokens carry when not the service default. Carried across `rotateSession`.     |
+| `revocationMarker` | `string \| undefined`             | Internal. Lets a rotation notice that it overlapped `revokeAllForSubject`. Never in a token. |
 
 ### `AuthenticationSessionFactor`
 
@@ -1759,7 +1780,7 @@ Constructed with `(logger, pemPrivateKey, pemPublicKey?)`. When `pemPublicKey` i
 | `validateWithCounter(otp, secret, options, window?)` | `number \| undefined` | Validate and report which counter or time step matched |
 | `generateURI(secret, options, urlOptions)`           | `string`              | Build an `otpauth://` provisioning URI                 |
 
-`options` is an `OtpOptions` object with `type: 'hotp' | 'totp'`, plus `algorithm`, `counter` (HOTP), `periodSeconds` (TOTP), and `tokenLength`. `urlOptions` accepts `issuer` and an optional `label`.
+`options` is an `OtpOptions` object with `type: 'hotp' | 'totp'`, plus `algorithm`, `counter` (HOTP; `window` looks ahead of it, never behind), `periodSeconds` (TOTP), and `tokenLength`. `urlOptions` accepts `issuer` and an optional `label`.
 
 ### `OtpProviderMock`
 
@@ -1889,11 +1910,14 @@ Abstract base class. Extends `FactorRepository<PasswordFactor, PasswordValue>` f
 
 `EmailFactorServiceOptions`:
 
-| Option                | Type       | Default    | Description                                                                       |
-| --------------------- | ---------- | ---------- | --------------------------------------------------------------------------------- |
-| `otpExpiration`       | `Duration` | 10 minutes | How long an OTP-code registration or sign-in challenge stays valid                |
-| `magiclinkExpiration` | `Duration` | 30 minutes | How long a magic link token stays valid                                           |
-| `tokenLength`         | `number`   | `6`        | Length, in digits, of the generated OTP code (ignored for the `magiclink` method) |
+| Option                    | Type       | Default    | Description                                                                                                         |
+| ------------------------- | ---------- | ---------- | ------------------------------------------------------------------------------------------------------------------- |
+| `otpExpiration`           | `Duration` | 10 minutes | How long an OTP-code registration or sign-in challenge stays valid                                                  |
+| `magiclinkExpiration`     | `Duration` | 30 minutes | How long a magic link token stays valid                                                                             |
+| `tokenLength`             | `number`   | `6`        | Length, in digits, of the generated OTP code (ignored for the `magiclink` method)                                   |
+| `maxVerificationAttempts` | `number`   | `5`        | Wrong codes allowed against one challenge or registration before it is destroyed                                    |
+| `maxAttemptsPerWindow`    | `number`   | `20`       | Wrong codes allowed for one factor, or one address being registered, across every code requested in `attemptWindow` |
+| `attemptWindow`           | `Duration` | 1 hour     | How long a wrong code counts towards `maxAttemptsPerWindow`                                                         |
 
 Email format validation and the disposable-domain deny list are dispatched through `PolicyService` under the [`email.allowed` policy](#policies-emailallowed-phoneallowed) — configure them via `EmailAllowedPolicyOptions`.
 
@@ -1963,10 +1987,13 @@ Manages phone number factor registration and sign-in challenges. Requires a `Pho
 
 `PhoneFactorServiceOptions`:
 
-| Option          | Type       | Default    | Description                                                      |
-| --------------- | ---------- | ---------- | ---------------------------------------------------------------- |
-| `otpExpiration` | `Duration` | 10 minutes | How long a pending registration or sign-in challenge stays valid |
-| `tokenLength`   | `number`   | `6`        | Length, in digits, of the generated OTP code                     |
+| Option                    | Type       | Default    | Description                                                                                                        |
+| ------------------------- | ---------- | ---------- | ------------------------------------------------------------------------------------------------------------------ |
+| `otpExpiration`           | `Duration` | 10 minutes | How long a pending registration or sign-in challenge stays valid                                                   |
+| `tokenLength`             | `number`   | `6`        | Length, in digits, of the generated OTP code                                                                       |
+| `maxVerificationAttempts` | `number`   | `5`        | Wrong codes allowed against one challenge or registration before it is destroyed                                   |
+| `maxAttemptsPerWindow`    | `number`   | `20`       | Wrong codes allowed for one factor, or one number being registered, across every code requested in `attemptWindow` |
+| `attemptWindow`           | `Duration` | 1 hour     | How long a wrong code counts towards `maxAttemptsPerWindow`                                                        |
 
 `registerPhoneFactor` rejects invalid phone numbers via the [`phone.allowed` policy](#policies-emailallowed-phoneallowed) on `PolicyService` (HTTP 400 for non-E.164 input). `createPhoneFactorFromRegistration` throws HTTP 404 when the registration has expired and HTTP 400 when the submitted code is invalid. `verifyPhoneChallenge` throws HTTP 404 for an expired/missing challenge, HTTP 401 (`WWW-Authenticate: Bearer error="invalid_factor"`) when the factor has been deactivated since the challenge was issued, and HTTP 400 for an invalid code. The actor is bound at registration completion time, so callers that need to enforce uniqueness against existing factors should do so themselves before calling `createPhoneFactorFromRegistration`.
 

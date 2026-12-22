@@ -230,7 +230,7 @@ UI, and the RFC error rendering. Everything here is pure or cache-backed, never 
 | `OAuthClientRepository`                                                                                                                                 | abstract class | Consumer-implemented. Stores `preregistered` and `dynamic` clients. `deleteExpired` is never called for you.                                                           |
 | `OAuthClientOptions`                                                                                                                                    | class          | `(dynamicClientLifetime = 90 days, dynamicClientIdPrefix = 'dyn', maxRedirectUris = 10)`. Shared by registration and resolution.                                       |
 | `DynamicClientRegistrationService`, `DynamicClientRegistrationResponse`                                                                                 | class          | RFC 7591 for public clients only. `register(body)` answers `{ client, response }`; the route answers 201.                                                              |
-| `ClientIdMetadataDocumentResolver`, `ClientIdMetadataDocumentResolverOptions`, `isClientIdMetadataDocumentUrl`                                          | class          | Fetches an https `client_id`'s JSON document, no redirects, size-capped, cached for its `max-age` clamped.                                                             |
+| `ClientIdMetadataDocumentResolver`, `ClientIdMetadataDocumentResolverOptions`, `isClientIdMetadataDocumentUrl`                                          | class          | Fetches an https `client_id`'s JSON document, no redirects, size-capped, cached for its `max-age` clamped. Failures are cached for `failureCacheTtl`.                  |
 | `OAuthClientResolver`, `OAuthClientCredentials`, `parseBasicClientCredentials`                                                                          | class          | `resolve(id)`, `authenticate(credentials)` (401 `invalid_client`), `recordUse(client)` extends a dynamic client.                                                       |
 | `createOAuthClientSecret`, `hashOAuthClientSecret`                                                                                                      | functions      | Show-once secret for a pre-registered client, and its SHA-256 hex digest.                                                                                              |
 | `parseAuthorizationRequest`, `AuthorizationRequestQuery`, `AuthorizationRequestPolicy`, `AuthorizationRequestParseResult`                               | function       | `valid`, `redirect` (bounce the error to the client), or `refuse` (never redirect). `redirect_uri` and PKCE `S256` required.                                           |
@@ -423,8 +423,21 @@ checks belong to the app:
 - **Authenticator codes are single-use, and the repository has to help.** `validateFactor` advances
   an HOTP factor's stored `counter` past the matching step via
   `AuthenticatorFactorRepository.updateFactorCounter`, and marks a consumed TOTP step in cache under
-  `authenticator_factor_consumed_{actorId}_{factorId}_{step}`. A repository that no-ops
-  `updateFactorCounter` leaves HOTP codes valid forever.
+  `authenticator_factor_consumed_{actorId}_{factorId}_{step}`. HOTP counters are marked there too, but
+  only briefly, so a repository that no-ops `updateFactorCounter` leaves HOTP codes valid forever.
+  `updateFactorCounter` must only ever raise the counter (`SET counter = GREATEST(counter, $1)`), since
+  two calls can arrive out of order. The enrolment code is spent as well. HOTP looks ahead of the stored
+  counter, never behind it.
+- **One-time codes are limited twice, and both answers are a 429.** `maxVerificationAttempts` (5) wrong
+  codes destroy an email or phone challenge or registration, and `maxAttemptsPerWindow` (20) wrong codes
+  in `attemptWindow` (1 hour) refuse further codes for that factor, or that address being registered,
+  without checking them, however many codes are requested. Show the user "try again later" on a 429; do
+  not respond by issuing another challenge. The second limit lets someone who can request codes for an
+  address block code sign-in to it for up to the window, so rate-limit the route that issues them too.
+  Magic links are exempt.
+- **A `registrationId` is tied to one address.** Re-using it with a different email address, phone number
+  or email method issues a new code and voids the old one, answering `alreadyRegistered: false`, so send
+  the code whenever that is false.
 - **Bind authenticator and passkey setups to the session that starts them.** An actor has one open
   setup per factor type, and an id-less `registerAuthenticatorFactor` / `registerFidoFactor` call
   without a binding always supersedes it and issues a fresh secret or challenge: the actor alone
@@ -444,6 +457,10 @@ checks belong to the app:
   `AuthenticationSessionService` was passed to the constructor (bind it in DI and this is the
   default). Construct the orchestrator without one and prior tokens keep working until the caller
   revokes them.
+- **Only a recovery code completes `full_recovery`.** The default `RecoveryAllowedPolicy` denies `email`
+  and `phone` for it with `full_recovery_requires_recovery_code`, unless `recoveryAdminApproved` is set.
+  The orchestrator asks the policy again with `channel` when a channel is issued and when it is verified,
+  so a policy that replaces the default must check `channel` too, or an inbox alone recovers an account.
 - **Bind an `AuditSink` for audit.** It covers the whole package, carries a common envelope, and
   attributes an `actorId` on validation failures. It replaces `AuthenticationSessionHooks`, which is
   gone. Alert on `session.refresh_reuse_detected` — it is a token-theft signal.
@@ -582,6 +599,9 @@ checks belong to the app:
   client id's hostname (no IP literal, no `localhost`), not the address it resolves to, so a public
   name pointed at a private address is fetched. `ClientIdMetadataDocumentResolverOptions.allowHost` is
   the operator's control; restrict it wherever the server can reach something sensitive.
+- **A failed Client ID Metadata Document fetch is remembered for `failureCacheTtl` (30 seconds)**, so a
+  client that fixes its document waits that long. This bounds fetches of one URL. It does not bound
+  fetches of many different URLs: `allowHost` and a rate limit on the authorize route do that.
 - **A replayed authorization code does not revoke the tokens issued from it.** RFC 6749 says it
   SHOULD; the code service never sees the session it produced. The replay is refused and recorded as
   `oauth.token.rejected`.
@@ -594,9 +614,18 @@ checks belong to the app:
 - **`serializeSession` is an allowlist, not a spread.** A field added to `AuthenticationSession` and
   forgotten there is returned by `createSession` and gone by the next `getSession` — a bug that only
   appears on the second request. Add to both it and `deserializeSession`.
+- **A rotation that overlaps `revokeAllForSubject` answers 401.** The revocation writes a marker
+  (`auth_subject_revoked_{subject}`) before it reads the index, and a rotation compares it with the
+  session's `revocationMarker` after writing the new session, removing that session if they differ.
+  Updates rely on `CacheProvider.update` leaving a deleted entry deleted, so a custom cache whose
+  `update` creates entries brings revoked sessions back.
 - **`session.device` describes where the session began.** A rotation carries it forward rather than
   re-stamping, since a step-up happens on a live request but the origin has not changed. Pass a block
   to `rotateSession` to override.
+- **A deactivated federated factor refuses the identity with a 401.** `OidcFactorService`,
+  `OAuth2FactorService`, and the SAML service answer `invalid_factor` for a factor whose `active` is
+  false, on sign-in, link, and step-up, and never fall back to an email match. A repository must return
+  inactive factors from `findFactor`: hiding them makes the identity look new.
 - **`expiresIn` is the default session lifetime, not only the token's.** Shortening it to get
   short-lived access tokens also ends every session created without an explicit lifetime that soon.
   Set `accessTokenExpiresIn` instead and leave `expiresIn` at the session lifetime.

@@ -40,7 +40,9 @@ export abstract class CacheProvider {
   abstract add(key: string, value: string, options?: { ttl?: Duration }): Promise<boolean>;
 
   /**
-   * Overwrites the value of an existing entry, optionally resetting its TTL.
+   * Overwrites the value of an existing entry, optionally resetting its TTL. A missing entry must
+   * stay missing, with or without `ttl`: callers rely on this to not bring back an entry that was
+   * deleted while they were computing its new value.
    * @param key   - Cache key of an existing entry.
    * @param value - Replacement value.
    * @param ttl   - New TTL. If omitted, implementations should preserve the original expiry.

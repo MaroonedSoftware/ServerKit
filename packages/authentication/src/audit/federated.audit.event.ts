@@ -83,6 +83,8 @@ export type FederatedFailureReason =
   | 'issuer_mismatch'
   /** The profile-allowed policy refused the identity. */
   | 'policy_denied'
+  /** The identity's factor has been deactivated. */
+  | 'no_active_factor'
   /**
    * SAML: a response that answers no request this service issued: no `InResponseTo`
    * (IdP-initiated), or one that is unknown, expired, or already answered.
@@ -133,6 +135,8 @@ export type FederatedAuditEvent =
   | AuditEvent<'oauth2.signed_in', AuditFederatedIdentity & { factorId: string }>
   | AuditEvent<'oauth2.linked.explicit', AuditFederatedIdentity & { actorId: string }>
   | AuditEvent<'oauth2.linked.auto', AuditFederatedIdentity & { email?: string }>
+  /** A link was refused because the identity is already on another account. */
+  | AuditEvent<'oauth2.link.rejected', AuditFederatedIdentity & { reason: FederatedLinkRejectedReason }>
   | AuditEvent<'oauth2.new_user', AuditFederatedIdentity>
   | AuditEvent<'oauth2.authorization.failed', AuditFederatedIdentity & { reason: FederatedFailureReason }>
   | AuditEvent<'oauth2.factor.created', AuditFederatedIdentity & { factorId: string }>

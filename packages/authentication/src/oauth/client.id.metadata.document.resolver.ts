@@ -36,6 +36,12 @@ export class ClientIdMetadataDocumentResolverOptions {
      * means any public https host.
      */
     public readonly allowHost?: (hostname: string) => boolean | Promise<boolean>,
+    /**
+     * How long a document that could not be fetched or did not validate is remembered
+     * as refused. Without it, every request naming a failing client id is an outbound
+     * fetch anyone can trigger. Short, so a client recovers soon after its host does.
+     */
+    public readonly failureCacheTtl: Duration = Duration.fromObject({ seconds: 30 }),
   ) {}
 }
 
@@ -62,7 +68,7 @@ const maxAgeOf = (cacheControl: string | null): number | undefined => {
  * be JSON no larger than `maxBytes`, fetched without following redirects, whose
  * `client_id` equals the URL exactly and whose `redirect_uris` are acceptable.
  * The validated client is cached for the response's `max-age`, clamped between
- * `minCacheTtl` and `maxCacheTtl`.
+ * `minCacheTtl` and `maxCacheTtl`. A failure is cached for `failureCacheTtl`.
  *
  * DNS rebinding is **not** defended: the hostname is checked, not the address
  * it resolves to, so a public name pointing at a private address is fetched.
@@ -70,6 +76,9 @@ const maxAgeOf = (cacheControl: string | null): number | undefined => {
  */
 @Injectable()
 export class ClientIdMetadataDocumentResolver {
+  /** Fetches under way in this instance, so concurrent requests for one document share a fetch. */
+  private readonly inFlight = new Map<string, Promise<OAuthClient>>();
+
   constructor(
     private readonly cache: CacheProvider,
     private readonly options: ClientIdMetadataDocumentResolverOptions,
@@ -88,14 +97,36 @@ export class ClientIdMetadataDocumentResolver {
       throw refuse('this client id host is not allowed');
     }
 
-    const key = `oauth_cimd_${crypto.createHash('sha256').update(clientId).digest('hex')}`;
+    const digest = crypto.createHash('sha256').update(clientId).digest('hex');
+    const pending = this.inFlight.get(digest);
+    if (pending) return await pending;
+
+    const load = this.load(clientId, digest).finally(() => this.inFlight.delete(digest));
+    this.inFlight.set(digest, load);
+    return await load;
+  }
+
+  private async load(clientId: string, digest: string): Promise<OAuthClient> {
+    const key = `oauth_cimd_${digest}`;
     const cached = await this.cache.get(key);
     if (cached !== null) {
       return JSON.parse(cached) as OAuthClient;
     }
 
-    const { document, maxAge } = await this.fetchDocument(clientId);
-    const client = this.toClient(clientId, document);
+    const failureKey = `oauth_cimd_failure_${digest}`;
+    const failure = await this.cache.get(failureKey);
+    if (failure !== null) throw refuse(failure);
+
+    let client: OAuthClient;
+    let maxAge: number | undefined;
+    try {
+      const fetched = await this.fetchDocument(clientId);
+      maxAge = fetched.maxAge;
+      client = this.toClient(clientId, fetched.document);
+    } catch (error) {
+      if (error instanceof OAuthError) await this.cache.set(failureKey, error.description, this.options.failureCacheTtl);
+      throw error;
+    }
 
     const seconds = Math.min(Math.max(maxAge ?? 0, this.options.minCacheTtl.as('seconds')), this.options.maxCacheTtl.as('seconds'));
     await this.cache.set(key, JSON.stringify(client), Duration.fromObject({ seconds }));
@@ -121,7 +152,8 @@ export class ClientIdMetadataDocumentResolver {
 
     const hostname = url.hostname.replace(/^\[|\]$/g, '');
     if (net.isIP(hostname) !== 0) throw refuse('the client id host must be a name, not an address');
-    if (hostname === 'localhost' || hostname.endsWith('.localhost')) throw refuse('the client id host must not be localhost');
+    // `localhost.` is the same name, fully qualified.
+    if (/(^|\.)localhost\.?$/.test(hostname)) throw refuse('the client id host must not be localhost');
     return url;
   }
 

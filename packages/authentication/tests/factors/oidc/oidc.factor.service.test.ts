@@ -837,6 +837,17 @@ describe('OidcFactorService', () => {
       });
     });
 
+    it.each(['sign-in', 'link', 'step-up'] as const)('refuses a deactivated factor on %s', async intent => {
+      await service.beginAuthorization({ provider: 'google', intent, actorId: 'actor-1' });
+      seedTokens();
+      vi.mocked(repo.findFactor).mockResolvedValue({ id: 'factor-1', actorId: 'actor-1', active: false, provider: 'google', subject: 'subject-1' });
+      vi.mocked(emailLookup.findActorByEmail).mockResolvedValue('actor-1');
+
+      await expect(service.completeAuthorization({ params: { code: 'xyz', state: 'state-token' } })).rejects.toMatchObject({ statusCode: 401 });
+      expect(repo.createFactor).not.toHaveBeenCalled();
+      expect(repo.updateEmail).not.toHaveBeenCalled();
+    });
+
     describe('step-up', () => {
       const makeAudited = () => {
         const events: AuthenticationAuditEvent[] = [];

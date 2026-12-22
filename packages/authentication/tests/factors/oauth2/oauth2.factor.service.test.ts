@@ -346,6 +346,39 @@ describe('OAuth2FactorService', () => {
       );
     });
 
+    it('refuses to link an identity that is on another account, and leaves that factor alone', async () => {
+      vi.mocked(repo.findFactor).mockResolvedValue({ id: 'factor-2', actorId: 'actor-2', active: true, provider: 'github', subject: 'gh-12345' });
+      const { state } = await service.beginAuthorization({ provider: 'github', intent: 'link', actorId: 'actor-1' });
+
+      await expect(service.completeAuthorization({ params: { code: 'abc', state } })).rejects.toMatchObject({
+        statusCode: 409,
+        details: { provider: 'already linked to another account' },
+      });
+      expect(repo.updateEmail).not.toHaveBeenCalled();
+      expect(repo.updatePicture).not.toHaveBeenCalled();
+      expect(repo.updateRefreshToken).not.toHaveBeenCalled();
+    });
+
+    it('answers signed-in when the identity is already on the linking actor', async () => {
+      vi.mocked(repo.findFactor).mockResolvedValue({ id: 'factor-1', actorId: 'actor-1', active: true, provider: 'github', subject: 'gh-12345' });
+      const { state } = await service.beginAuthorization({ provider: 'github', intent: 'link', actorId: 'actor-1' });
+
+      await expect(service.completeAuthorization({ params: { code: 'abc', state } })).resolves.toMatchObject({
+        kind: 'signed-in',
+        actorId: 'actor-1',
+      });
+    });
+
+    it.each(['sign-in', 'link'] as const)('refuses a deactivated factor on %s, without falling back to an email match', async intent => {
+      vi.mocked(repo.findFactor).mockResolvedValue({ id: 'factor-1', actorId: 'actor-1', active: false, provider: 'github', subject: 'gh-12345' });
+      vi.mocked(emailLookup.findActorByEmail).mockResolvedValue('actor-1');
+      const { state } = await service.beginAuthorization({ provider: 'github', intent, actorId: 'actor-1' });
+
+      await expect(service.completeAuthorization({ params: { code: 'abc', state } })).rejects.toMatchObject({ statusCode: 401 });
+      expect(repo.createFactor).not.toHaveBeenCalled();
+      expect(repo.updateEmail).not.toHaveBeenCalled();
+    });
+
     it('auto-links on verified email match', async () => {
       const state = await seed();
       vi.mocked(emailLookup.findActorByEmail).mockResolvedValue('actor-by-email');

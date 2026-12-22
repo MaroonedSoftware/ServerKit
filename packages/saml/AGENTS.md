@@ -126,6 +126,8 @@ checks belong to the app:
   on `sign-in`.
 - **Match the actor.** On `stepped-up` and `linked` results, check that `result.actorId` is the
   actor of the current session before acting on it.
+- **Return inactive factors from `findFactor`.** A factor whose `active` is false refuses the identity
+  with a 401 on sign-in, link, and step-up. A repository that hides it makes the identity look new.
 - **Allow-list `redirectAfter`.** It is returned exactly as `beginAuthorization` received it and is
   not validated. Redirecting to it unchecked is an open redirect.
 

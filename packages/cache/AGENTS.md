@@ -45,7 +45,7 @@ Runtime dependencies: `injectkit`, `luxon`. Optional peer: `ioredis`.
 | `CacheProvider#get`        | method         | `(key: string) => Promise<string \| null>`                                                                 | `null` when missing or expired.                                                                            |
 | `CacheProvider#set`        | method         | `(key: string, value: string, ttl: Duration) => Promise<void>`                                             | TTL is **required**. Unconditional write.                                                                  |
 | `CacheProvider#add`        | method         | `(key: string, value: string, options?: { ttl?: Duration }) => Promise<boolean>`                           | **Atomic set-if-absent.** `true` when created, `false` when the key already existed. The lock primitive.   |
-| `CacheProvider#update`     | method         | `(key: string, value: string, ttl?: Duration) => Promise<void>`                                            | Overwrites an existing entry. Without `ttl`, preserves the original expiry.                                |
+| `CacheProvider#update`     | method         | `(key: string, value: string, ttl?: Duration) => Promise<void>`                                            | Overwrites an existing entry and never creates one. Without `ttl`, preserves the original expiry.          |
 | `CacheProvider#delete`     | method         | `(key: string) => Promise<string \| null>`                                                                 | Returns the key, or `null` if absent.                                                                      |
 | `CacheProvider#take`       | method         | `(key: string) => Promise<string \| null>`                                                                 | **Atomic get-and-delete.** Returns the value, or `null` if absent or already taken. The consume primitive. |
 | `CacheProvider#setAdd`     | method         | `(key: string, member: string, options?: { ttl?: Duration }) => Promise<boolean>`                          | **Atomic** set add. `true` when added. `ttl` extends the set's expiry, never shortens it.                  |
@@ -133,8 +133,9 @@ ctx.status = 200; // ack in every case
   from "this was dead-lettered". If you need that, do not use this store.
 - **The completed marker is written with `set`, not `update`**, deliberately: it must land even if
   the in-flight claim already expired.
-- **`update()` without a `ttl` uses `KEEPTTL` combined with `XX`.** A key that has since expired is
-  not resurrected — the write silently does nothing. Do not use `update` to create.
+- **`update()` always uses `XX`, with or without a `ttl`.** A key that has since expired or been deleted
+  is not resurrected: the write silently does nothing. Do not use `update` to create, and keep to this in
+  a custom provider. `authentication` relies on it to keep revoked sessions revoked.
 - **Sub-second TTLs round up to 1 second** in the Redis backend. `Duration.fromMillis(50)` is a
   1-second TTL.
 - **There is no rate limiting in this package.** Older docs listed it here; it actually lives in

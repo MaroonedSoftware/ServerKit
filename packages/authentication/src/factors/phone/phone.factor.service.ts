@@ -4,6 +4,7 @@ import { Injectable } from 'injectkit';
 import { httpError, unauthorizedError } from '@maroonedsoftware/errors';
 import { CacheProvider } from '@maroonedsoftware/cache';
 import { AuditRecorder } from '../../audit/audit.recorder.js';
+import { type AttemptLimit, checkGuess } from '../attempt.limiter.js';
 import type { ChallengeFailureReason } from '../../audit/factor.audit.event.js';
 import { PhoneFactorRepository } from './phone.factor.repository.js';
 import { PolicyService } from '@maroonedsoftware/policies';
@@ -11,6 +12,10 @@ import { OtpProvider } from '../../providers/otp.provider.js';
 
 /** Default number of verification attempts allowed against a single challenge before it is invalidated. */
 const DEFAULT_MAX_VERIFICATION_ATTEMPTS = 5;
+/** Default number of wrong codes allowed per recipient within the window, across challenges. */
+const DEFAULT_MAX_ATTEMPTS_PER_WINDOW = 20;
+/** Default time a wrong code counts against its recipient. */
+const DEFAULT_ATTEMPT_WINDOW = Duration.fromDurationLike({ hours: 1 });
 
 /**
  * Configuration options for {@link PhoneFactorService}.
@@ -26,6 +31,14 @@ export class PhoneFactorServiceOptions {
     public readonly tokenLength: number = 6,
     /** Maximum number of failed verification attempts allowed against a single challenge before it is invalidated. Defaults to 5. */
     public readonly maxVerificationAttempts: number = DEFAULT_MAX_VERIFICATION_ATTEMPTS,
+    /**
+     * Maximum number of wrong codes allowed for one factor, or one phone number being registered, within
+     * {@link attemptWindow}, however many codes are requested. Further codes are refused unchecked until
+     * earlier attempts age out. Defaults to 20.
+     */
+    public readonly maxAttemptsPerWindow: number = DEFAULT_MAX_ATTEMPTS_PER_WINDOW,
+    /** How long a wrong code counts towards {@link maxAttemptsPerWindow}. Defaults to 1 hour. */
+    public readonly attemptWindow: Duration = DEFAULT_ATTEMPT_WINDOW,
   ) {}
 }
 
@@ -35,8 +48,6 @@ type PhonePayload = {
   code: string;
   expiresAt: number;
   issuedAt: number;
-  /** Number of failed verification attempts recorded against this challenge. */
-  attempts?: number;
 };
 
 type IssuePayload = PhonePayload & {
@@ -46,6 +57,8 @@ type IssuePayload = PhonePayload & {
 
 type RegistrationPayload = PhonePayload & {
   value: string;
+  /** Names this code's attempt counter. A re-used registration id gets a new one with its new code. */
+  attemptId?: string;
 };
 
 /**
@@ -114,6 +127,31 @@ export class PhoneFactorService {
 
   private getRegistrationKey(key: string) {
     return `phone_factor_registration_${key}`;
+  }
+
+  /** Counter of wrong codes for one recipient, across every challenge or registration for it. */
+  private getRecipientLimit(recipient: string): AttemptLimit {
+    return {
+      key: `phone_factor_attempts_${recipient}`,
+      max: this.options.maxAttemptsPerWindow ?? DEFAULT_MAX_ATTEMPTS_PER_WINDOW,
+      window: this.options.attemptWindow ?? DEFAULT_ATTEMPT_WINDOW,
+    };
+  }
+
+  /** Check a submitted code against `payload`, counting it before it is checked. */
+  private async checkCode(payload: PhonePayload, code: string, attemptId: string, recipient: string) {
+    return await checkGuess(
+      this.cache,
+      {
+        challenge: {
+          key: `phone_factor_attempts_${attemptId}`,
+          max: this.options.maxVerificationAttempts ?? DEFAULT_MAX_VERIFICATION_ATTEMPTS,
+          window: Duration.fromObject({ seconds: payload.expiresAt - payload.issuedAt }),
+        },
+        recipient: this.getRecipientLimit(recipient),
+      },
+      () => this.verifyPayload(payload, code),
+    );
   }
 
   private async lookupRegistration(registrationId: string) {
@@ -195,8 +233,15 @@ export class PhoneFactorService {
       !this.otpProvider.validate(
         code,
         payload.secret ?? '',
-        { type: 'totp', periodSeconds: payload.expiresAt - payload.issuedAt, tokenLength: this.options.tokenLength },
-        1,
+        {
+          type: 'totp',
+          periodSeconds: payload.expiresAt - payload.issuedAt,
+          tokenLength: this.options.tokenLength,
+          // The step the code was generated in, with no drift: only the code that was sent is
+          // valid, for as long as its challenge is cached.
+          timestamp: DateTime.fromSeconds(payload.issuedAt),
+        },
+        0,
       )
     ) {
       throw httpError(400).withDetails({ code: 'invalid code' });
@@ -231,7 +276,9 @@ export class PhoneFactorService {
    */
   async registerPhoneFactor(value: string, registrationId?: string) {
     const existingRegistration = registrationId ? await this.lookupRegistration(registrationId) : await this.lookupRegistrationByValue(value);
-    if (existingRegistration) {
+    // Answered only for the recipient it was sent to. Handing it back for another one would let
+    // whoever receives that message prove ownership of the first.
+    if (existingRegistration?.value === value) {
       return {
         registrationId: existingRegistration.id,
         code: existingRegistration.code,
@@ -255,6 +302,7 @@ export class PhoneFactorService {
     const { payload, expiresAt, issuedAt, expiration } = this.createPayload<RegistrationPayload>(registrationId);
 
     payload.value = value;
+    payload.attemptId = crypto.randomUUID();
 
     registrationId = await this.cacheRegistration(value, payload, expiration);
 
@@ -279,6 +327,8 @@ export class PhoneFactorService {
    * @param code           - The OTP code submitted by the user.
    * @returns The newly persisted {@link PhoneFactor}.
    * @throws HTTP 404 when the registration has expired or does not exist.
+   * @throws HTTP 429 when the registration has had too many wrong codes, which destroys it, or the
+   *   phone number has had too many across registrations.
    * @throws HTTP 400 when the OTP code is invalid.
    */
   async createPhoneFactorFromRegistration(actorId: string, registrationId: string, code: string) {
@@ -287,7 +337,23 @@ export class PhoneFactorService {
       throw httpError(404).withDetails({ registrationId: 'not found' });
     }
 
-    this.verifyPayload(payload, code);
+    const result = await this.checkCode(payload, code, payload.attemptId ?? registrationId, payload.value);
+    if (result.outcome === 'rejected') throw result.error;
+    if (result.outcome === 'rate_limited') throw httpError(429).withDetails({ code: 'too many attempts' });
+    if (result.outcome === 'locked') {
+      await this.cache.delete(this.getRegistrationKey(registrationId));
+      await this.cache.delete(this.getRegistrationKey(payload.value));
+      if (result.attempts !== undefined) {
+        await this.audit.record({
+          type: 'phone.registration.locked',
+          category: 'credential',
+          outcome: 'failure',
+          actorId,
+          data: { attempts: result.attempts },
+        });
+      }
+      throw httpError(429).withDetails({ code: 'too many attempts' });
+    }
 
     const factor = await this.phoneFactorRepository.createFactor(actorId, payload.value);
 
@@ -368,6 +434,8 @@ export class PhoneFactorService {
    * @throws HTTP 401 (`WWW-Authenticate: Bearer error="invalid_factor"`) when
    *   the factor has been deleted or deactivated since the challenge was issued.
    * @throws HTTP 400 when the OTP code is invalid.
+   * @throws HTTP 429 when the challenge has had too many wrong codes, which destroys it, or the
+   *   factor has had too many across challenges.
    */
   async verifyPhoneChallenge(challengeId: string, code: string) {
     const payload = await this.lookupChallenge(challengeId);
@@ -382,12 +450,17 @@ export class PhoneFactorService {
       throw unauthorizedError('Bearer error="invalid_factor"');
     }
 
-    try {
-      this.verifyPayload(payload, code);
-    } catch (error) {
+    const result = await this.checkCode(payload, code, challengeId, `${payload.actorId}_${payload.factorId}`);
+    if (result.outcome === 'rate_limited') {
+      await this.auditChallengeFailed('rate_limited', payload.actorId, payload.factorId);
+      throw httpError(429).withDetails({ code: 'too many attempts' });
+    }
+    if (result.outcome === 'rejected') {
       await this.auditChallengeFailed('invalid_code', payload.actorId, payload.factorId);
-      await this.recordFailedAttempt(challengeId, payload);
-      throw error;
+      throw result.error;
+    }
+    if (result.outcome === 'locked') {
+      await this.lockChallenge(challengeId, payload, result.attempts);
     }
 
     // The take is the arbiter: of two concurrent correct submissions, only one verifies.
@@ -409,21 +482,15 @@ export class PhoneFactorService {
   }
 
   /**
-   * Record a failed verification attempt against a challenge, bounding the number
-   * of guesses an attacker can make within the challenge's TTL.
-   *
-   * The updated attempt count is persisted back to the cache (preserving the
-   * remaining TTL). Once the configured maximum is reached the challenge is
-   * invalidated (deleted under both cache keys) and a 429 is thrown so further
-   * guesses cannot be made even before the TTL elapses.
+   * Destroy a challenge that has had its last attempt and refuse with a 429, so it
+   * cannot be guessed at for the rest of its TTL. `attempts` is absent for a guess
+   * that arrived after the last one, which was not checked and is not recorded again.
    */
-  private async recordFailedAttempt(challengeId: string, payload: IssuePayload) {
-    const attempts = (payload.attempts ?? 0) + 1;
-    const maxAttempts = this.options.maxVerificationAttempts ?? DEFAULT_MAX_VERIFICATION_ATTEMPTS;
-
-    if (attempts >= maxAttempts) {
-      await this.cache.delete(this.getChallengeKey(challengeId));
-      await this.cache.delete(this.getChallengeKey(`${payload.actorId}_${payload.factorId}`));
+  private async lockChallenge(challengeId: string, payload: IssuePayload, attempts?: number): Promise<never> {
+    await this.cache.delete(this.getChallengeKey(challengeId));
+    await this.cache.delete(this.getChallengeKey(`${payload.actorId}_${payload.factorId}`));
+    if (attempts !== undefined) {
+      await this.auditChallengeFailed('invalid_code', payload.actorId, payload.factorId);
       await this.audit.record({
         type: 'phone.challenge.locked',
         category: 'login',
@@ -431,11 +498,8 @@ export class PhoneFactorService {
         actorId: payload.actorId,
         data: { factorId: payload.factorId, attempts },
       });
-      throw httpError(429).withDetails({ code: 'too many attempts' });
     }
-
-    payload.attempts = attempts;
-    await this.cache.update(this.getChallengeKey(challengeId), JSON.stringify(payload));
+    throw httpError(429).withDetails({ code: 'too many attempts' });
   }
 
   /**

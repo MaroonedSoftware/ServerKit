@@ -208,7 +208,7 @@ describe('authenticator factor events', () => {
     expect(events).toMatchObject([{ type: 'authenticator.validation.failed', data: { reason: 'invalid_code' } }]);
 
     events = [];
-    cache.store.set('authenticator_factor_attempts_user-1_af-1', '5');
+    for (let slot = 1; slot <= 5; slot++) cache.store.set(`authenticator_factor_attempts_user-1_af-1_${slot}`, '1');
     await expect(service.validateFactor('user-1', 'af-1', '000000')).rejects.toMatchObject({ statusCode: 429 });
     expect(events).toMatchObject([{ type: 'authenticator.validation.rate_limited' }]);
   });

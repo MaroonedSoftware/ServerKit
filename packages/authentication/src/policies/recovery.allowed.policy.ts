@@ -16,7 +16,7 @@ export interface RecoveryAllowedPolicyContext<K extends string = string> {
   reason: RecoveryReason;
   /** Channels the orchestrator has computed from the actor's factors. */
   eligibleChannels?: RecoveryEligibleChannel[];
-  /** The channel being initiated, when this check happens at issue-time. */
+  /** The one channel being used. Set when a channel is issued or verified, and when `full_recovery` channels are filtered; absent on the initial check. */
   channel?: RecoveryChannel;
   /** Optional flag set by upstream (e.g. an admin tool) when the actor has been approved for full recovery. */
   recoveryAdminApproved?: boolean;
@@ -31,9 +31,10 @@ export interface RecoveryAllowedPolicyContext<K extends string = string> {
  * - For known actors:
  *   - `password_reset`, `mfa_recovery`, `unlock` allow when at least one
  *     eligible channel exists.
- *   - `full_recovery` requires a `recoveryCode` channel OR
- *     `recoveryAdminApproved === true` — falling back to either is
- *     intentionally narrow, since full recovery deactivates other factors.
+ *   - `full_recovery` requires `recoveryAdminApproved === true`, or that the
+ *     actor has recovery codes **and proves the recovery with one**: any other
+ *     `channel` is denied, since full recovery replaces every other factor and
+ *     must not be reachable with an email inbox or a phone number alone.
  *
  * Subclass to layer organisation-wide overrides (recovery disabled, IP allow
  * lists, deny lists, additional admin gating), then re-register under the
@@ -54,6 +55,9 @@ export class RecoveryAllowedPolicy extends Policy<RecoveryAllowedPolicyContext> 
       const hasRecoveryCode = channels.some(c => c.channel === 'recoveryCode');
       if (!hasRecoveryCode && !context.recoveryAdminApproved) {
         return this.deny('full_recovery_not_authorised');
+      }
+      if (context.channel !== undefined && context.channel !== 'recoveryCode' && !context.recoveryAdminApproved) {
+        return this.deny('full_recovery_requires_recovery_code');
       }
       return this.allow();
     }

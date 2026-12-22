@@ -66,17 +66,17 @@ class SessionService {
 
 Base class to extend when implementing a custom cache backend.
 
-| Method       | Signature                                                                         | Description                                                                                                  |
-| ------------ | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `get`        | `(key: string) => Promise<string \| null>`                                        | Returns the stored value or `null` if absent/expired.                                                        |
-| `set`        | `(key: string, value: string, ttl: Duration) => Promise<void>`                    | Stores a value with an explicit TTL.                                                                         |
-| `add`        | `(key: string, value: string, options?: { ttl?: Duration }) => Promise<boolean>`  | Atomic set-if-absent claim primitive; returns `true` if the key was created, `false` if it already existed.  |
-| `update`     | `(key: string, value: string, ttl?: Duration) => Promise<void>`                   | Overwrites an existing value; omit `ttl` to preserve the original expiry. Will not resurrect an expired key. |
-| `delete`     | `(key: string) => Promise<string \| null>`                                        | Removes the entry and returns the key, or `null` if it didn't exist.                                         |
-| `take`       | `(key: string) => Promise<string \| null>`                                        | Atomic get-and-delete for single-use entries; at most one concurrent caller receives the value.              |
-| `setAdd`     | `(key: string, member: string, options?: { ttl?: Duration }) => Promise<boolean>` | Atomically adds a member to a set; `ttl` extends the set's expiry but never shortens it. `true` if added.    |
-| `setRemove`  | `(key: string, member: string) => Promise<boolean>`                               | Atomically removes a member from a set; `true` if it was present. An emptied set is removed.                 |
-| `setMembers` | `(key: string) => Promise<string[]>`                                              | Every member of a set, or `[]` if it does not exist.                                                         |
+| Method       | Signature                                                                         | Description                                                                                                                           |
+| ------------ | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `get`        | `(key: string) => Promise<string \| null>`                                        | Returns the stored value or `null` if absent/expired.                                                                                 |
+| `set`        | `(key: string, value: string, ttl: Duration) => Promise<void>`                    | Stores a value with an explicit TTL.                                                                                                  |
+| `add`        | `(key: string, value: string, options?: { ttl?: Duration }) => Promise<boolean>`  | Atomic set-if-absent claim primitive; returns `true` if the key was created, `false` if it already existed.                           |
+| `update`     | `(key: string, value: string, ttl?: Duration) => Promise<void>`                   | Overwrites an existing value; omit `ttl` to preserve the original expiry. Never creates one, so an expired or deleted key stays gone. |
+| `delete`     | `(key: string) => Promise<string \| null>`                                        | Removes the entry and returns the key, or `null` if it didn't exist.                                                                  |
+| `take`       | `(key: string) => Promise<string \| null>`                                        | Atomic get-and-delete for single-use entries; at most one concurrent caller receives the value.                                       |
+| `setAdd`     | `(key: string, member: string, options?: { ttl?: Duration }) => Promise<boolean>` | Atomically adds a member to a set; `ttl` extends the set's expiry but never shortens it. `true` if added.                             |
+| `setRemove`  | `(key: string, member: string) => Promise<boolean>`                               | Atomically removes a member from a set; `true` if it was present. An emptied set is removed.                                          |
+| `setMembers` | `(key: string) => Promise<string[]>`                                              | Every member of a set, or `[]` if it does not exist.                                                                                  |
 
 ### `IoRedisCacheProvider`
 
@@ -84,7 +84,7 @@ Concrete `CacheProvider` backed by [ioredis](https://github.com/redis/ioredis). 
 
 - Uses Redis `EX` for TTL-bearing writes (TTLs are clamped to a minimum of 1 whole second, since `EX` is integer-only).
 - `add` uses `SET … NX` so the claim is atomic across concurrent callers.
-- `update` without a new TTL uses `SET … KEEPTTL XX`, so an entry that has since expired is not resurrected without an expiry.
+- `update` uses `SET … XX`, with `KEEPTTL` when no TTL is given, so an entry that has since expired or been deleted is not resurrected.
 - `setAdd` runs `SADD` and the expiry extension in one Lua script, so the set is never seen with the member but without its TTL. `setRemove` is `SREM`, `setMembers` is `SMEMBERS`.
 - `take` uses `GETDEL`, which needs Redis 6.2 or later.
 
@@ -154,8 +154,9 @@ export class InMemoryCacheProvider extends CacheProvider {
 
   async update(key: string, value: string, ttl?: Duration) {
     const existing = this.store.get(key);
-    const expiresAt = ttl ? Date.now() + ttl.as('milliseconds') : (existing?.expiresAt ?? Date.now());
-    this.store.set(key, { value, expiresAt });
+    // Never create: a deleted or expired entry has to stay gone.
+    if (!existing || Date.now() > existing.expiresAt) return;
+    this.store.set(key, { value, expiresAt: ttl ? Date.now() + ttl.as('milliseconds') : existing.expiresAt });
   }
 
   async delete(key: string) {

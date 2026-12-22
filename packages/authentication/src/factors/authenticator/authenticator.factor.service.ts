@@ -2,6 +2,7 @@ import { Injectable } from 'injectkit';
 import { toDataURL } from 'qrcode';
 import { type OtpOptions, OtpProvider } from '../../providers/otp.provider.js';
 import { AuditRecorder } from '../../audit/audit.recorder.js';
+import { type AttemptLimit, claimAttempt, clearAttempts } from '../attempt.limiter.js';
 import { type AuthenticatorFactor, AuthenticatorFactorRepository } from './authenticator.factor.repository.js';
 import { httpError, unauthorizedError } from '@maroonedsoftware/errors';
 import { EncryptionProvider } from '@maroonedsoftware/encryption';
@@ -303,12 +304,15 @@ export class AuthenticatorFactorService {
 
     const secret = this.encryptionProvider.decrypt(payload.secretHash);
 
-    if (!this.otpProvider.validate(code, secret, payload.otpOptions)) {
+    const matchedCounter = this.otpProvider.validateWithCounter(code, secret, payload.otpOptions);
+    if (matchedCounter === undefined) {
       throw unauthorizedError('Bearer error="invalid_code"');
     }
 
     const factor = await this.authenticatorFactorRepository.createFactor(actorId, {
       ...payload.otpOptions,
+      // The enrolment code is spent, so an HOTP factor starts at the one after it.
+      ...(payload.otpOptions.type === 'hotp' ? { counter: matchedCounter + 1 } : {}),
       secretHash: payload.secretHash,
       label: payload.label,
     });
@@ -355,9 +359,9 @@ export class AuthenticatorFactorService {
    * validation clears the counter.
    *
    * A code can only be used once. HOTP factors have their stored `counter` advanced
-   * past the step that matched; TOTP factors record the consumed step in cache for
-   * the length of the drift window, so a code replayed while it would still
-   * validate is rejected as invalid.
+   * past the step that matched. The matched step is also recorded in cache for the
+   * length of the TOTP drift window, so a code replayed while it would still
+   * validate, or submitted twice at once, is rejected as invalid.
    *
    * @returns The verified {@link AuthenticatorFactor}.
    * @throws HTTP 401 when the factor does not exist, is inactive, or the code is invalid or already used.
@@ -376,12 +380,14 @@ export class AuthenticatorFactorService {
       throw unauthorizedError('Bearer error="invalid_factor"');
     }
 
-    const attemptKey = this.getAttemptKey(actorId, factorId);
-    const maxAttempts = this.options.maxValidationAttempts ?? DEFAULT_MAX_VALIDATION_ATTEMPTS;
-    const cachedAttempts = await this.cache.get(attemptKey);
-    const attempts = cachedAttempts ? Number(cachedAttempts) : 0;
-
-    if (attempts >= maxAttempts) {
+    const limit: AttemptLimit = {
+      key: this.getAttemptKey(actorId, factorId),
+      max: this.options.maxValidationAttempts ?? DEFAULT_MAX_VALIDATION_ATTEMPTS,
+      window: this.options.validationAttemptWindow ?? DEFAULT_VALIDATION_ATTEMPT_WINDOW,
+    };
+    // Counted before the code is checked, so parallel guesses cannot outrun the limit.
+    const attempt = await claimAttempt(this.cache, limit);
+    if (attempt === undefined) {
       await this.audit.record({ type: 'authenticator.validation.rate_limited', category: 'login', outcome: 'failure', actorId, data: { factorId } });
       throw httpError(429).withDetails({ code: 'too many attempts' });
     }
@@ -390,8 +396,6 @@ export class AuthenticatorFactorService {
 
     const matchedCounter = this.otpProvider.validateWithCounter(code, secret, factor);
     if (matchedCounter === undefined) {
-      const window = this.options.validationAttemptWindow ?? DEFAULT_VALIDATION_ATTEMPT_WINDOW;
-      await this.cache.set(attemptKey, String(attempts + 1), window);
       await this.audit.record({
         type: 'authenticator.validation.failed',
         category: 'login',
@@ -402,27 +406,25 @@ export class AuthenticatorFactorService {
       throw unauthorizedError('Bearer error="invalid_code"');
     }
 
+    // `add` is set-if-absent, so a concurrent second use of the same code loses the
+    // race and is rejected. For TOTP the marker is also what bounds replay, since its
+    // counter comes from the clock; an HOTP counter is advanced below.
+    const consumedKey = this.getConsumedKey(actorId, factorId, matchedCounter);
+    const claimed = await this.cache.add(consumedKey, '1', { ttl: this.getConsumedTtl(factor) });
+    if (!claimed) {
+      // Its own event, not an invalid_code: a correct-but-replayed code means
+      // someone observed a valid one, which is interception rather than a typo.
+      await this.audit.record({ type: 'authenticator.validation.replayed', category: 'login', outcome: 'failure', actorId, data: { factorId } });
+      throw unauthorizedError('Bearer error="invalid_code"');
+    }
+
     if (factor.type === 'hotp') {
       // Advance past the step that just matched so the same code cannot be
       // presented again. Without this an HOTP code stays valid indefinitely.
       await this.authenticatorFactorRepository.updateFactorCounter(actorId, factorId, matchedCounter + 1);
-    } else {
-      // TOTP counters come from the clock, so replay is bounded by a consumed-step
-      // marker instead. `add` is set-if-absent, so a concurrent second use of the
-      // same code loses the race and is rejected.
-      const consumedKey = this.getConsumedKey(actorId, factorId, matchedCounter);
-      const claimed = await this.cache.add(consumedKey, '1', { ttl: this.getConsumedTtl(factor) });
-      if (!claimed) {
-        const window = this.options.validationAttemptWindow ?? DEFAULT_VALIDATION_ATTEMPT_WINDOW;
-        await this.cache.set(attemptKey, String(attempts + 1), window);
-        // Its own event, not an invalid_code: a correct-but-replayed code means
-        // someone observed a valid one, which is interception rather than a typo.
-        await this.audit.record({ type: 'authenticator.validation.replayed', category: 'login', outcome: 'failure', actorId, data: { factorId } });
-        throw unauthorizedError('Bearer error="invalid_code"');
-      }
     }
 
-    await this.cache.delete(attemptKey);
+    await clearAttempts(this.cache, limit, attempt);
 
     await this.audit.record({ type: 'authenticator.validated', category: 'login', outcome: 'success', actorId, data: { factorId } });
 

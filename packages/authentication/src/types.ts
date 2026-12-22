@@ -133,6 +133,12 @@ export interface AuthenticationSession {
    * the default.
    */
   audience?: string | string[];
+  /**
+   * Which `revokeAllForSubject` most recently preceded this login, if one was
+   * recent. Internal to {@link AuthenticationSessionService}, which uses it to
+   * refuse a rotation that overlaps a later one. Not a claim, and never in a token.
+   */
+  revocationMarker?: string;
 }
 
 /**

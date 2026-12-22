@@ -412,7 +412,7 @@ describe('AuthenticatorFactorService', () => {
     it('throws 401 when the OTP code is invalid', async () => {
       const payload = makeRegistrationPayload();
       cache.get = vi.fn().mockResolvedValue(JSON.stringify(payload));
-      vi.mocked(otpProvider.validate).mockReturnValue(false);
+      vi.mocked(otpProvider.validateWithCounter).mockReturnValue(undefined);
       await expect(service.createAuthenticatorFactorFromRegistration('actor-1', 'reg-id-1', 'wrong')).rejects.toMatchObject({ statusCode: 401 });
     });
 
@@ -429,7 +429,7 @@ describe('AuthenticatorFactorService', () => {
       cache.get = vi.fn().mockResolvedValue(JSON.stringify(payload));
       repo.createFactor = vi.fn().mockResolvedValue(makeAuthenticatorFactor());
       await service.createAuthenticatorFactorFromRegistration('actor-1', 'reg-id-1', '123456');
-      expect(otpProvider.validate).toHaveBeenCalledWith('123456', 'TESTSECRET', payload.otpOptions);
+      expect(otpProvider.validateWithCounter).toHaveBeenCalledWith('123456', 'TESTSECRET', payload.otpOptions);
     });
 
     it('persists the factor with the encrypted secret hash', async () => {
@@ -554,19 +554,26 @@ describe('AuthenticatorFactorService', () => {
 
       await expect(service.validateFactor('actor-1', 'factor-1', 'wrong')).rejects.toMatchObject({ statusCode: 401 });
 
-      expect(statefulCache.set).toHaveBeenCalledWith('authenticator_factor_attempts_actor-1_factor-1', '1', expect.anything());
+      expect(statefulCache.add).toHaveBeenCalledWith('authenticator_factor_attempts_actor-1_factor-1_1', '1', {
+        ttl: expect.anything(),
+      });
+      expect(await statefulCache.get('authenticator_factor_attempts_actor-1_factor-1_1')).toBe('1');
     });
 
     it('clears the failed-attempt counter on a successful validation', async () => {
-      const statefulCache = makeStatefulCache({ 'authenticator_factor_attempts_actor-1_factor-1': '2' });
+      const statefulCache = makeStatefulCache({
+        'authenticator_factor_attempts_actor-1_factor-1_1': '1',
+        'authenticator_factor_attempts_actor-1_factor-1_2': '1',
+      });
       service = new AuthenticatorFactorService(makeOptions(), otpProvider, repo, encryptionProvider, statefulCache);
       repo.getFactor = vi.fn().mockResolvedValue(makeAuthenticatorFactor());
       vi.mocked(otpProvider.validateWithCounter).mockReturnValue(0);
 
       await service.validateFactor('actor-1', 'factor-1', '123456');
 
-      expect(statefulCache.delete).toHaveBeenCalledWith('authenticator_factor_attempts_actor-1_factor-1');
-      expect(await statefulCache.get('authenticator_factor_attempts_actor-1_factor-1')).toBeNull();
+      for (const slot of [1, 2, 3]) {
+        expect(await statefulCache.get(`authenticator_factor_attempts_actor-1_factor-1_${slot}`)).toBeNull();
+      }
     });
 
     it('blocks further attempts with a 429 once the attempt budget is exhausted within the window', async () => {

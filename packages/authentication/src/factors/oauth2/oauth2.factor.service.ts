@@ -5,7 +5,7 @@ import type { FederatedFailureReason } from '../../audit/federated.audit.event.j
 import { DateTime, Duration } from 'luxon';
 import { CacheProvider } from '@maroonedsoftware/cache';
 import { EncryptionProvider } from '@maroonedsoftware/encryption';
-import { httpError } from '@maroonedsoftware/errors';
+import { httpError, unauthorizedError } from '@maroonedsoftware/errors';
 import { Logger } from '@maroonedsoftware/logger';
 import { PolicyService } from '@maroonedsoftware/policies';
 import { OAuth2Profile, OAuth2ProviderRegistry } from '../../providers/oauth2.provider.js';
@@ -204,8 +204,10 @@ export class OAuth2FactorService {
    * `Object.fromEntries(ctx.query)` — and pass it through.
    *
    * @throws HTTP 400 when the IdP returned an `error`, or when `state` / `code` is missing.
+   * @throws HTTP 401 (`WWW-Authenticate: Bearer error="invalid_factor"`) when the identity's factor is deactivated.
    * @throws HTTP 403 when the registered `'auth.factor.oauth2.profile.allowed'` policy denies the profile.
    * @throws HTTP 404 when the state record has expired or `state` doesn't match.
+   * @throws HTTP 409 when a `link` intent's identity already belongs to another actor.
    * @throws HTTP 502 when the provider's `fetchProfile` call fails.
    */
   async completeAuthorization(args: { params: AuthorizationCallbackParams }): Promise<OAuth2AuthorizationResult> {
@@ -263,6 +265,23 @@ export class OAuth2FactorService {
     // 1. Existing factor for (provider, subject) → signed-in
     const existing = await this.repo.findFactor({ provider: stored.provider, subject: profile.subject });
     if (existing) {
+      // A link whose identity already belongs to someone else must not sign the
+      // caller in as that someone: refuse before touching the stranger's factor.
+      if (stored.intent === 'link' && existing.actorId !== stored.actorId) {
+        await this.audit.record({
+          type: 'oauth2.link.rejected',
+          category: 'privilege',
+          outcome: 'failure',
+          ...(stored.actorId === undefined ? {} : { actorId: stored.actorId }),
+          data: { provider: stored.provider, subject: profile.subject, reason: 'subject_taken' },
+        });
+        throw httpError(409).withDetails({ provider: 'already linked to another account' });
+      }
+      if (!existing.active) {
+        await this.auditAuthorizationFailed('no_active_factor', stored.provider, profile.subject);
+        throw unauthorizedError('Bearer error="invalid_factor"');
+      }
+
       if (refreshToken) {
         const { encryptedValue, encryptedDek } = this.encryption.encryptWithNewDek(refreshToken);
         await this.repo.updateRefreshToken(existing.id, {
