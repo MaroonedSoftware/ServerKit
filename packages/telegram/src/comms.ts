@@ -102,6 +102,10 @@ const normalize = (update: TelegramUpdate): { event: IncomingEvent; to: string }
  * button spinner is always dismissed — even when the query carried no `data`
  * (nothing to route) or the handler threw (which would otherwise trigger a
  * Telegram redelivery with the spinner still hanging).
+ *
+ * A failed acknowledgement never rejects: {@link TelegramClient} logs it, and the
+ * outcome stays the handler's. Rejecting would have Telegram redeliver an update
+ * whose handler already succeeded, and run it again.
  */
 export const dispatchTelegram = async (router: ChannelRouter, client: TelegramClient, update: TelegramUpdate): Promise<void> => {
   try {
@@ -111,6 +115,13 @@ export const dispatchTelegram = async (router: ChannelRouter, client: TelegramCl
     await router.dispatch(normalized.event, bindReply(createTelegramNotifier(client, router.templates), normalized.to));
   } finally {
     // Dismiss the inline-button spinner so handlers stay channel-agnostic.
-    if (update.callback_query) await client.answerCallbackQuery({ callback_query_id: update.callback_query.id });
+    if (update.callback_query) {
+      try {
+        await client.answerCallbackQuery({ callback_query_id: update.callback_query.id });
+      } catch {
+        // Cosmetic, and already logged by the client. Telegram refuses a query that is too old,
+        // so this is the ordinary end of a slow handler that succeeded.
+      }
+    }
   }
 };

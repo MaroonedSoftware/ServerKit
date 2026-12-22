@@ -171,7 +171,11 @@ await dispatchTelegram(router, client, update);
   native map and `start` on the comms router.
 - **`dispatchTelegram` answers the callback query in a `finally`**, so the spinner is dismissed even
   when the query carried no `data` (nothing to route) or the handler threw. Removing that `finally`
-  leaves users staring at a spinner and triggers a Telegram redelivery.
+  leaves users staring at a spinner and triggers a Telegram redelivery. A failed answer is logged by
+  the client and swallowed: letting it reject made Telegram rerun a handler that had succeeded.
+- **`dispatchTelegram` does not deduplicate.** Telegram redelivers after a timeout or a non-2xx, so wrap
+  it for handlers that must not repeat:
+  `store.deduplicate(telegramUpdateIdempotencyKey(update), () => dispatchTelegram(router, client, update))`.
 - **Buttons are chunked into inline-keyboard rows of 5**, with `callback_data` set to the button id.
   Telegram caps `callback_data` at 64 bytes — a long id is silently rejected by the API.
 - **Media and non-text updates are skipped by the comms adapter.** They stay on
