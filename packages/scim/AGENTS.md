@@ -79,9 +79,9 @@ dependencies: `@maroonedsoftware/authentication`, `@maroonedsoftware/errors`,
 
 ### PATCH
 
-| Export           | Kind     | Shape                         | Notes                                                       |
-| ---------------- | -------- | ----------------------------- | ----------------------------------------------------------- |
-| `applyScimPatch` | function | `(resource, ops) => resource` | `add` / `replace` / `remove`, including value-path filters. |
+| Export           | Kind     | Shape                         | Notes                                                                               |
+| ---------------- | -------- | ----------------------------- | ----------------------------------------------------------------------------------- |
+| `applyScimPatch` | function | `(resource, ops) => resource` | `add` / `replace` / `remove`, including value-path filters and URN-qualified paths. |
 
 ### Errors
 
@@ -237,6 +237,16 @@ builder.setupPlugins().setupRoutes([
 
 ## Gotchas
 
+- **`remove` with a `value` removes the listed elements, not the attribute.** RFC 7644 gives `value`
+  no meaning on `remove`, but Entra ID's default group sync sends
+  `{ op: 'Remove', path: 'members', value: [{ value: id }] }` for one member. Ids the attribute does
+  not hold are ignored, and an empty array removes nothing. Omit `value` to clear the attribute.
+- **`applyScimPatch` knows the bundled schemas, and only those.** For User, Group, and Enterprise
+  User attributes, names are case-insensitive and stored in schema spelling, `"True"` / `"False"`
+  become booleans where the schema says boolean, and `eq` / `ne` in a value path ignore case unless
+  the attribute is `caseExact`. A custom extension's attributes are matched exactly as sent.
+- **A PATCH path has at most 10 dotted segments** after its schema URN. A longer one is a 400
+  `invalidPath`.
 - **Request-scoped repositories need `resolveServices`.** Services handed in as instances are built
   once, when the routes are mounted, so their repositories cannot see a request's transaction or
   tenant. Pass `resolveServices` instead (`fromRequestContainer` resolves the three services from
@@ -297,7 +307,7 @@ src/
   schemas/                 user, group, enterprise.user, resource.type,
                            service.provider.config, schema.types
   filter/                  filter.tokenizer, filter.parser, filter.ast
-  patch/                   patch.applier
+  patch/                   patch.applier, patch.attributes (schema lookup and URN splitting; internal)
   errors/                  scim.error
   repositories/            scim.user.repository, scim.group.repository, repository.types
   services/                scim.user.service, scim.group.service, scim.service.provider.service

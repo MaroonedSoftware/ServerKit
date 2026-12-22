@@ -217,6 +217,18 @@ describe('scimRoutes — integration', () => {
       expect(json(res).displayName).toBe('Barbara');
     });
 
+    it('PATCH with an absurdly deep path is a 400, and the server keeps serving', async () => {
+      const { app } = await buildApp();
+      const created = json(await post(app, '/Users', { userName: 'bjensen' }));
+      const res = await send(app, 'PATCH', `/Users/${created.id}`, {
+        schemas: [PatchOpSchema],
+        Operations: [{ op: 'add', path: `a${'.a'.repeat(200_000)}`, value: 1 }],
+      });
+      expect(res.statusCode).toBe(400);
+      expect(json(res).scimType).toBe('invalidPath');
+      expect((await get(app, `/Users/${created.id}`)).statusCode).toBe(200);
+    });
+
     it('PATCH without the PatchOp schema is a 400 invalidSyntax', async () => {
       const { app } = await buildApp();
       const created = json(await post(app, '/Users', { userName: 'bjensen' }));

@@ -1,41 +1,71 @@
 import { scimError } from '../errors/scim.error.js';
 import { parseScimFilter } from '../filter/filter.parser.js';
 import type { ScimFilterNode } from '../filter/filter.ast.js';
+import type { ScimAttributeDefinition } from '../schemas/schema.types.js';
 import type { ScimPatchOp, ScimPatchOpKind } from '../types/patch.op.js';
+import { type AttributeScope, coreScope, extensionScope, splitSchemaUrn, subScope } from './patch.attributes.js';
+
+/** SCIM allows an attribute and one sub-attribute below a resource. The rest is slack for non-standard nesting. */
+const MAX_PATH_SEGMENTS = 10;
 
 /**
  * Apply a SCIM PATCH operation list to a resource (RFC 7644 §3.5.2).
- * Returns a *new* object — the input is not mutated.
+ * Returns a *new* object — neither the resource nor the operations are mutated.
  *
  * Supports the standard `add` / `replace` / `remove` operations and the path
- * mini-language including dotted sub-attributes and value-path filters
- * (e.g. `emails[type eq "work"].value`).
+ * mini-language including dotted sub-attributes, value-path filters
+ * (e.g. `emails[type eq "work"].value`), and paths qualified by a schema URN.
+ *
+ * Attributes of the bundled User, Group, and Enterprise User schemas are matched
+ * case-insensitively and stored under their schema name, and `"True"` / `"False"`
+ * sent for a boolean one is stored as a boolean. Other attributes are matched
+ * exactly as sent.
+ *
+ * `remove` with a `value` on a multi-valued attribute removes the listed
+ * elements, which is how Entra ID removes group members. Without a `value` it
+ * removes the attribute.
+ *
+ * @throws {ScimError} 400 for a malformed operation or path, or a value-path
+ *   filter that matches nothing.
  */
 export const applyScimPatch = <T extends Record<string, unknown>>(resource: T, ops: ScimPatchOp[]): T => {
-  // Deep-clone so mutations don't leak to the caller.
-  let next: Record<string, unknown> = structuredClone(resource);
-  for (const op of ops) {
-    next = applyOne(next, op);
-  }
+  // Cloned once, then edited in place: copying per operation would make a long list quadratic.
+  const next: Record<string, unknown> = structuredClone(resource);
+  for (const op of ops) applyOne(next, op);
   return next as T;
 };
 
-const applyOne = (resource: Record<string, unknown>, op: ScimPatchOp): Record<string, unknown> => {
+const applyOne = (resource: Record<string, unknown>, op: ScimPatchOp): void => {
+  if (!isPlainObject(op)) {
+    throw scimError(400, 'invalidSyntax', 'Bad Request').withDetails({ message: 'Each PATCH operation must be an object' });
+  }
   const kind = normaliseOpKind(op.op);
+  // Cloned so a later operation editing the stored value does not reach the caller's request.
+  const value = structuredClone(op.value);
 
-  if (op.path === undefined || op.path === '') {
+  if (op.path === undefined || op.path === null || op.path === '') {
     if (kind === 'remove') {
       throw scimError(400, 'noTarget', 'Bad Request').withDetails({ message: '"remove" requires a path' });
     }
-    if (typeof op.value !== 'object' || op.value === null || Array.isArray(op.value)) {
+    if (!isPlainObject(value)) {
       throw scimError(400, 'invalidValue', 'Bad Request').withDetails({ message: 'Pathless add/replace requires an object value' });
     }
-    return mergeObject(resource, op.value as Record<string, unknown>, kind);
+    for (const [key, entry] of Object.entries(value)) {
+      // Entra and Okta put whole paths in the keys of a pathless operation.
+      if (!Object.hasOwn(resource, key) && PATH_KEY.test(key)) applyAtPath(resource, parsePatchPath(key), kind, entry);
+      else mergeAttribute(resource, key, coreScope, kind, entry);
+    }
+    return;
   }
 
-  const path = parsePatchPath(op.path);
-  return applyAtPath(resource, path, kind, op.value);
+  if (typeof op.path !== 'string') {
+    throw scimError(400, 'invalidPath', 'Bad Request').withDetails({ message: 'PATCH path must be a string' });
+  }
+  applyAtPath(resource, parsePatchPath(op.path), kind, value);
 };
+
+/** A key that is a path rather than a plain attribute name: URN-qualified, dotted, or filtered. */
+const PATH_KEY = /^(?:urn:|[A-Za-z$][\w$-]*[.[])/i;
 
 const normaliseOpKind = (op: ScimPatchOp['op']): ScimPatchOpKind => {
   const lower = String(op).toLowerCase();
@@ -44,7 +74,9 @@ const normaliseOpKind = (op: ScimPatchOp['op']): ScimPatchOpKind => {
 };
 
 interface ParsedPath {
-  /** Top-level attribute, possibly with sub-attribute segments. */
+  /** Resource key of the schema extension the path is under. */
+  extension?: string;
+  /** Attribute, possibly with sub-attribute segments. Empty only when the path is an extension's URN alone. */
   segments: string[];
   /** Optional value-path filter applied to the leaf attribute. */
   filter?: ScimFilterNode;
@@ -52,41 +84,41 @@ interface ParsedPath {
   filterSubAttr?: string;
 }
 
+const invalidPath = (message: string) => scimError(400, 'invalidPath', 'Bad Request').withDetails({ message });
+
+const splitSegments = (path: string): string[] => {
+  // The limit keeps a path of a million dots from allocating a million segments.
+  const segments = path.split('.', MAX_PATH_SEGMENTS + 1);
+  if (segments.length > MAX_PATH_SEGMENTS) throw invalidPath(`PATCH path has more than ${MAX_PATH_SEGMENTS} segments`);
+  return segments.filter(Boolean);
+};
+
 const parsePatchPath = (raw: string): ParsedPath => {
   // Split off optional `[...]filter` segment.
   const bracketStart = raw.indexOf('[');
+  const { extension, attributePath } = splitSchemaUrn(bracketStart === -1 ? raw : raw.slice(0, bracketStart));
+  const segments = splitSegments(attributePath);
+
   if (bracketStart === -1) {
-    return { segments: raw.split('.').filter(Boolean) };
+    if (segments.length === 0 && extension === undefined) throw invalidPath('Empty PATCH path');
+    return { extension, segments };
   }
 
   const bracketEnd = findMatchingBracket(raw, bracketStart);
-  if (bracketEnd === -1) {
-    throw scimError(400, 'invalidPath', 'Bad Request').withDetails({ message: 'Unterminated value-path filter' });
-  }
+  if (bracketEnd === -1) throw invalidPath('Unterminated value-path filter');
+  if (segments.length === 0) throw invalidPath('Value-path filter requires a target attribute');
 
-  const head = raw.slice(0, bracketStart);
-  const filterSrc = raw.slice(bracketStart + 1, bracketEnd);
+  const filter = parseScimFilter(raw.slice(bracketStart + 1, bracketEnd));
   const tail = raw.slice(bracketEnd + 1);
-
-  const segments = head.split('.').filter(Boolean);
-  if (segments.length === 0) {
-    throw scimError(400, 'invalidPath', 'Bad Request').withDetails({ message: 'Value-path filter requires a target attribute' });
-  }
-
-  const filter = parseScimFilter(filterSrc);
 
   let filterSubAttr: string | undefined;
   if (tail.length > 0) {
-    if (!tail.startsWith('.')) {
-      throw scimError(400, 'invalidPath', 'Bad Request').withDetails({ message: 'Expected "." after value-path filter' });
-    }
+    if (!tail.startsWith('.')) throw invalidPath('Expected "." after value-path filter');
     filterSubAttr = tail.slice(1);
-    if (filterSubAttr.length === 0 || filterSubAttr.includes('[')) {
-      throw scimError(400, 'invalidPath', 'Bad Request').withDetails({ message: 'Invalid sub-attribute after value-path filter' });
-    }
+    if (filterSubAttr.length === 0 || /[[.]/.test(filterSubAttr)) throw invalidPath('Invalid sub-attribute after value-path filter');
   }
 
-  return { segments, filter, filterSubAttr };
+  return { extension, segments, filter, filterSubAttr };
 };
 
 const findMatchingBracket = (input: string, openIndex: number): number => {
@@ -115,125 +147,229 @@ const findMatchingBracket = (input: string, openIndex: number): number => {
   return -1;
 };
 
-const applyAtPath = (resource: Record<string, unknown>, path: ParsedPath, kind: ScimPatchOpKind, value: unknown): Record<string, unknown> => {
-  const [head, ...rest] = path.segments;
-  if (!head) {
-    throw scimError(400, 'invalidPath', 'Bad Request').withDetails({ message: 'Empty PATCH path' });
-  }
-
-  if (path.filter && rest.length === 0) {
-    return applyFilteredOp(resource, head, path.filter, path.filterSubAttr, kind, value);
-  }
-
-  if (rest.length === 0) {
-    return applySimpleOp(resource, head, kind, value);
-  }
-
-  const child = resource[head];
-  const childObj: Record<string, unknown> = isPlainObject(child) ? { ...child } : {};
-  const updated = applyAtPath(childObj, { ...path, segments: rest }, kind, value);
-  return { ...resource, [head]: updated };
+/**
+ * The key `name` is stored under, and its definition when a bundled schema has
+ * one. Attribute names are case-insensitive (RFC 7643 §2.1), so a known one
+ * resolves to its schema spelling.
+ */
+const resolveAttribute = (
+  target: Record<string, unknown>,
+  name: string,
+  scope: AttributeScope,
+): { key: string; definition?: ScimAttributeDefinition } => {
+  const definition = scope?.get(name.toLowerCase());
+  if (!definition) return { key: name };
+  const storedAsSent = Object.hasOwn(target, name) && !Object.hasOwn(target, definition.name);
+  return { key: storedAsSent ? name : definition.name, definition };
 };
 
-const applySimpleOp = (resource: Record<string, unknown>, attr: string, kind: ScimPatchOpKind, value: unknown): Record<string, unknown> => {
+/** Own properties only, so `constructor` and `__proto__` read as absent. */
+const readOwn = (target: Record<string, unknown>, key: string): unknown => (Object.hasOwn(target, key) ? target[key] : undefined);
+
+const applyAtPath = (resource: Record<string, unknown>, path: ParsedPath, kind: ScimPatchOpKind, value: unknown): void => {
+  let target = resource;
+  let scope = coreScope;
+
+  if (path.extension !== undefined) {
+    if (path.segments.length === 0) {
+      applySimpleOp(resource, path.extension, undefined, kind, value);
+      return;
+    }
+    const extension = descend(resource, path.extension, kind);
+    if (!extension) return;
+    target = extension;
+    scope = extensionScope(path.extension);
+  }
+
+  const parents = path.segments.slice(0, -1);
+  const leaf = path.segments[path.segments.length - 1];
+  if (leaf === undefined) throw invalidPath('Empty PATCH path');
+
+  for (const segment of parents) {
+    const { key, definition } = resolveAttribute(target, segment, scope);
+    const child = descend(target, key, kind);
+    if (!child) return;
+    target = child;
+    scope = subScope(definition);
+  }
+
+  const { key, definition } = resolveAttribute(target, leaf, scope);
+  if (path.filter) applyFilteredOp(target, key, definition, path.filter, path.filterSubAttr, kind, value);
+  else applySimpleOp(target, key, definition, kind, value);
+};
+
+/** The object stored at `key`, created when missing. `undefined` when there is nothing below `key` to remove. */
+const descend = (target: Record<string, unknown>, key: string, kind: ScimPatchOpKind): Record<string, unknown> | undefined => {
+  const child = readOwn(target, key);
+  if (isPlainObject(child)) return child;
+  if (kind === 'remove') return undefined;
+  const created: Record<string, unknown> = {};
+  defineOwn(target, key, created);
+  return created;
+};
+
+const applySimpleOp = (
+  target: Record<string, unknown>,
+  key: string,
+  definition: ScimAttributeDefinition | undefined,
+  kind: ScimPatchOpKind,
+  value: unknown,
+): void => {
+  const existing = readOwn(target, key);
+
   if (kind === 'remove') {
-    const next = { ...resource };
-    delete next[attr];
-    return next;
+    // RFC 7644 gives `value` no meaning here, but Entra ID names the group
+    // members to remove in it, so ignoring it would empty the group.
+    if (Array.isArray(existing) && value !== undefined && value !== null) {
+      target[key] = withoutListed(existing, Array.isArray(value) ? value : [value]);
+    } else {
+      delete target[key];
+    }
+    return;
   }
 
-  if (kind === 'replace') {
-    return { ...resource, [attr]: value };
+  const incoming = coerceBooleans(value, definition);
+  if (kind === 'add' && incoming !== undefined) {
+    if (Array.isArray(existing)) {
+      for (const item of Array.isArray(incoming) ? incoming : [incoming]) existing.push(item);
+      return;
+    }
+    if (isPlainObject(existing) && isPlainObject(incoming)) {
+      for (const [name, entry] of Object.entries(incoming)) defineOwn(existing, name, entry);
+      return;
+    }
   }
+  defineOwn(target, key, incoming);
+};
 
-  // add: for multi-valued attributes, append; otherwise replace.
-  const existing = resource[attr];
-  if (Array.isArray(existing) && Array.isArray(value)) {
-    return { ...resource, [attr]: [...existing, ...value] };
+/**
+ * `items` minus those named by `listed`. An entry with a `value`, or a bare
+ * scalar, names an element by its `value`; any other object names the elements
+ * that carry all of its attributes.
+ */
+const withoutListed = (items: unknown[], listed: unknown[]): unknown[] => {
+  const values = new Set<unknown>();
+  const patterns: Record<string, unknown>[] = [];
+  for (const entry of listed) {
+    if (!isPlainObject(entry)) values.add(entry);
+    else if (Object.hasOwn(entry, 'value')) values.add(entry.value);
+    else if (Object.keys(entry).length > 0) patterns.push(entry);
   }
-  if (Array.isArray(existing) && value !== undefined) {
-    return { ...resource, [attr]: [...existing, value] };
-  }
-  if (existing === undefined && Array.isArray(value)) {
-    return { ...resource, [attr]: [...value] };
-  }
-  if (isPlainObject(existing) && isPlainObject(value)) {
-    return { ...resource, [attr]: { ...existing, ...value } };
-  }
-  return { ...resource, [attr]: value };
+  return items.filter(item => {
+    if (!isPlainObject(item)) return !values.has(item);
+    if (Object.hasOwn(item, 'value') && values.has(item.value)) return false;
+    return !patterns.some(pattern => Object.entries(pattern).every(([name, expected]) => readOwn(item, name) === expected));
+  });
 };
 
 const applyFilteredOp = (
-  resource: Record<string, unknown>,
-  attr: string,
+  target: Record<string, unknown>,
+  key: string,
+  definition: ScimAttributeDefinition | undefined,
   filter: ScimFilterNode,
   subAttr: string | undefined,
   kind: ScimPatchOpKind,
   value: unknown,
-): Record<string, unknown> => {
-  const collection = resource[attr];
-  if (!Array.isArray(collection)) {
-    if (kind === 'add') {
-      // Per RFC, add on a non-existent target creates it. For value-path on a
-      // missing collection, the closest behaviour is to materialise the matched
-      // item from the supplied value.
-      return { ...resource, [attr]: [{ ...(value as Record<string, unknown>) }] };
-    }
-    throw scimError(400, 'noTarget', 'Bad Request').withDetails({ message: `Attribute "${attr}" is not multi-valued` });
+): void => {
+  const scope = subScope(definition);
+  const existing = readOwn(target, key);
+  if (!Array.isArray(existing) && (kind !== 'add' || (existing !== undefined && existing !== null))) {
+    throw scimError(400, 'noTarget', 'Bad Request').withDetails({ message: `Attribute "${key}" is not multi-valued` });
   }
+  const collection: unknown[] = Array.isArray(existing) ? existing : [];
 
-  const matched: number[] = [];
+  const matched = new Set<number>();
   collection.forEach((item, index) => {
-    if (isPlainObject(item) && evaluateFilter(item, filter)) matched.push(index);
+    if (isPlainObject(item) && evaluateFilter(item, filter, scope)) matched.add(index);
   });
 
-  if (matched.length === 0 && kind !== 'add') {
-    throw scimError(400, 'noTarget', 'Bad Request').withDetails({ message: `No items matched value-path filter on "${attr}"` });
+  if (matched.size === 0) {
+    if (kind !== 'add') {
+      throw scimError(400, 'noTarget', 'Bad Request').withDetails({ message: `No items matched value-path filter on "${key}"` });
+    }
+    // Nothing to add to, so add the element the filter describes. Carrying its
+    // terms over is what lets the next operation with the same filter find it.
+    const created: Record<string, unknown> = {};
+    seedFromFilter(created, filter, scope);
+    if (subAttr !== undefined) setSubAttribute(created, subAttr, scope, value);
+    else if (isPlainObject(value)) assignItem(created, value, definition);
+    else defineOwn(created, 'value', value);
+    collection.push(created);
+    defineOwn(target, key, collection);
+    return;
   }
 
   if (kind === 'remove') {
-    const next = collection.filter((_, idx) => !matched.includes(idx));
-    return { ...resource, [attr]: next };
+    if (subAttr === undefined) {
+      target[key] = collection.filter((_, index) => !matched.has(index));
+      return;
+    }
+    for (const index of matched) {
+      const item = collection[index] as Record<string, unknown>;
+      delete item[resolveAttribute(item, subAttr, scope).key];
+    }
+    return;
   }
 
-  if (kind === 'add' && matched.length === 0) {
-    const seed = isPlainObject(value) ? { ...value } : { value };
-    return { ...resource, [attr]: [...collection, seed] };
+  for (const index of matched) {
+    const item = collection[index] as Record<string, unknown>;
+    if (subAttr !== undefined) setSubAttribute(item, subAttr, scope, value);
+    else if (isPlainObject(value)) assignItem(item, value, definition);
+    else if (kind === 'replace') collection[index] = value;
   }
-
-  const next = collection.map((item, idx) => {
-    if (!matched.includes(idx) || !isPlainObject(item)) return item;
-    if (subAttr !== undefined) {
-      if (kind === 'replace' || kind === 'add') {
-        return { ...item, [subAttr]: value };
-      }
-    }
-    if (kind === 'replace') {
-      return isPlainObject(value) ? { ...item, ...value } : value;
-    }
-    // add: shallow merge
-    return isPlainObject(value) ? { ...item, ...value } : item;
-  });
-  return { ...resource, [attr]: next };
 };
 
-const mergeObject = (target: Record<string, unknown>, source: Record<string, unknown>, kind: ScimPatchOpKind): Record<string, unknown> => {
-  if (kind === 'replace') {
-    return { ...target, ...source };
+const setSubAttribute = (item: Record<string, unknown>, name: string, scope: AttributeScope, value: unknown): void => {
+  const { key, definition } = resolveAttribute(item, name, scope);
+  // Cloned because one operation can write the same value into several elements.
+  defineOwn(item, key, coerceBooleans(structuredClone(value), definition));
+};
+
+const assignItem = (item: Record<string, unknown>, value: Record<string, unknown>, definition: ScimAttributeDefinition | undefined): void => {
+  const incoming = coerceBooleans(structuredClone(value), definition) as Record<string, unknown>;
+  for (const [name, entry] of Object.entries(incoming)) defineOwn(item, name, entry);
+};
+
+/** Set the attributes a filter requires by equality. Terms under `or` and `not` do not determine a value. */
+const seedFromFilter = (item: Record<string, unknown>, filter: ScimFilterNode, scope: AttributeScope): void => {
+  if (filter.kind === 'logical' && filter.operator === 'and') {
+    seedFromFilter(item, filter.left, scope);
+    seedFromFilter(item, filter.right, scope);
+  } else if (filter.kind === 'comparison' && filter.operator === 'eq' && !filter.attribute.includes('.')) {
+    setSubAttribute(item, filter.attribute, scope, filter.value);
   }
-  // add: deep-merge for nested objects, append for arrays
-  const out: Record<string, unknown> = { ...target };
-  for (const [key, val] of Object.entries(source)) {
-    const existing = out[key];
-    if (Array.isArray(existing) && Array.isArray(val)) {
-      defineOwn(out, key, [...existing, ...val]);
-    } else if (isPlainObject(existing) && isPlainObject(val)) {
-      defineOwn(out, key, mergeObject(existing, val, kind));
-    } else {
-      defineOwn(out, key, val);
+};
+
+/** One attribute of a pathless operation: `replace` overwrites it, `add` merges objects deeply and appends to arrays. */
+const mergeAttribute = (target: Record<string, unknown>, name: string, scope: AttributeScope, kind: ScimPatchOpKind, value: unknown): void => {
+  const { key, definition } = resolveAttribute(target, name, scope);
+  const existing = readOwn(target, key);
+  if (kind === 'add' && isPlainObject(existing) && isPlainObject(value)) {
+    for (const [childName, entry] of Object.entries(value)) mergeAttribute(existing, childName, subScope(definition), kind, entry);
+  } else if (kind === 'add' && Array.isArray(existing) && Array.isArray(value)) {
+    applySimpleOp(target, key, definition, kind, value);
+  } else {
+    defineOwn(target, key, coerceBooleans(value, definition));
+  }
+};
+
+/**
+ * Turn `"True"` / `"False"` into booleans where the schema says boolean. Entra ID
+ * sends strings, and a stored `"False"` for `active` reads as an active user.
+ */
+const coerceBooleans = (value: unknown, definition: ScimAttributeDefinition | undefined): unknown => {
+  if (!definition) return value;
+  if (definition.type === 'boolean' && typeof value === 'string') {
+    const lower = value.toLowerCase();
+    return lower === 'true' ? true : lower === 'false' ? false : value;
+  }
+  if (Array.isArray(value)) return value.map(item => coerceBooleans(item, definition));
+  if (isPlainObject(value)) {
+    for (const child of definition.subAttributes ?? []) {
+      if (child.type === 'boolean' && Object.hasOwn(value, child.name)) value[child.name] = coerceBooleans(value[child.name], child);
     }
   }
-  return out;
+  return value;
 };
 
 /**
@@ -245,39 +381,45 @@ const defineOwn = (target: Record<string, unknown>, key: string, value: unknown)
   Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
 };
 
-const evaluateFilter = (item: Record<string, unknown>, filter: ScimFilterNode): boolean => {
+const evaluateFilter = (item: Record<string, unknown>, filter: ScimFilterNode, scope: AttributeScope): boolean => {
   switch (filter.kind) {
     case 'comparison':
-      return evaluateComparison(item, filter.attribute, filter.operator, filter.value);
+      return evaluateComparison(item, filter.attribute, filter.operator, filter.value, scope);
     case 'logical':
       return filter.operator === 'and'
-        ? evaluateFilter(item, filter.left) && evaluateFilter(item, filter.right)
-        : evaluateFilter(item, filter.left) || evaluateFilter(item, filter.right);
+        ? evaluateFilter(item, filter.left, scope) && evaluateFilter(item, filter.right, scope)
+        : evaluateFilter(item, filter.left, scope) || evaluateFilter(item, filter.right, scope);
     case 'not':
-      return !evaluateFilter(item, filter.filter);
+      return !evaluateFilter(item, filter.filter, scope);
     case 'valuePath': {
-      const nested = item[filter.attribute];
+      const { key, definition } = resolveAttribute(item, filter.attribute, scope);
+      const nested = readOwn(item, key);
       if (!Array.isArray(nested)) return false;
-      return nested.some(child => isPlainObject(child) && evaluateFilter(child, filter.filter));
+      return nested.some(child => isPlainObject(child) && evaluateFilter(child, filter.filter, subScope(definition)));
     }
   }
 };
 
-const evaluateComparison = (item: Record<string, unknown>, attr: string, op: string, value: unknown): boolean => {
-  const segments = attr.split('.');
+const evaluateComparison = (item: Record<string, unknown>, attr: string, op: string, literal: unknown, itemScope: AttributeScope): boolean => {
   let current: unknown = item;
-  for (const seg of segments) {
+  let scope = itemScope;
+  let definition: ScimAttributeDefinition | undefined;
+  for (const segment of attr.split('.')) {
     if (!isPlainObject(current)) return false;
-    current = current[seg];
+    const resolved = resolveAttribute(current, segment, scope);
+    current = readOwn(current, resolved.key);
+    definition = resolved.definition;
+    scope = subScope(definition);
   }
   if (op === 'pr') return current !== undefined && current !== null && current !== '';
   if (current === undefined || current === null) return false;
+  const value = coerceBooleans(literal, definition);
 
   switch (op) {
     case 'eq':
-      return current === value;
+      return equals(current, value, definition);
     case 'ne':
-      return current !== value;
+      return !equals(current, value, definition);
     case 'co':
       return typeof current === 'string' && typeof value === 'string' && current.toLowerCase().includes(value.toLowerCase());
     case 'sw':
@@ -295,6 +437,14 @@ const evaluateComparison = (item: Record<string, unknown>, attr: string, op: str
     default:
       return false;
   }
+};
+
+/** Strings compare case-insensitively unless the schema marks the attribute `caseExact`, as it does identifiers. */
+const equals = (current: unknown, value: unknown, definition: ScimAttributeDefinition | undefined): boolean => {
+  if (definition && !definition.caseExact && typeof current === 'string' && typeof value === 'string') {
+    return current.toLowerCase() === value.toLowerCase();
+  }
+  return current === value;
 };
 
 const compareScalar = (a: unknown, b: unknown): number => {
