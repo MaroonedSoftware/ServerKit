@@ -1,5 +1,16 @@
 # @maroonedsoftware/saml
 
+## 0.3.8
+
+### Patch Changes
+
+- 3e60eb7: Security: a deactivated SAML factor no longer signs in, links, or steps up. It answers 401 and records `saml.authorization.failed` with `no_active_factor`.
+- Updated dependencies [3e60eb7]
+- Updated dependencies [3e60eb7]
+- Updated dependencies [4cf3e77]
+  - @maroonedsoftware/authentication@7.1.0
+  - @maroonedsoftware/cache@0.7.0
+
 ## 0.3.7
 
 ### Patch Changes

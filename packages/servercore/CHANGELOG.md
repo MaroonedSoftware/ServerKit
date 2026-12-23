@@ -1,5 +1,26 @@
 # @maroonedsoftware/servercore
 
+## 0.6.0
+
+### Minor Changes
+
+- 3383f5e: Security: `DefaultSignaturePolicy`, the rule behind `requireSignature` on Koa and Fastify, denies with `missing_secret` when the configured `secret` is blank. It used to accept requests signed with an empty key.
+- 4636254: Fix server feed replay and SSE framing.
+
+  - `handleServerFeed` sends the backlog as fast as the client reads it. A backlog over `maxBufferedBytes` (1 MB) used to drop the client before it received anything, again on every reconnect.
+  - An event that cannot be JSON-encoded, such as a log line with a circular param, no longer stops the replay and leaves the client connected but never subscribed. The field is sent as `{ "unserializable": true }`.
+  - `frameEvent` splits `data` at a bare carriage return and removes line breaks from `id` and `event`, and `frameComment` comments every line, so text a user wrote cannot forge another field.
+  - `maxBufferedBytes` counts what the client has not read before the write, not the frame being written, so one large event no longer drops a client that is keeping up.
+  - `SseStream.write` and `event` return `false` when the socket is full.
+
+### Patch Changes
+
+- be36cc3: Skip the remaining `shutdown` hooks once `shutdownBudgetMs` runs out. A timer firing just ahead of the clock could start one more hook after the budget was spent.
+- Updated dependencies [4977f9a]
+- Updated dependencies [ffa990c]
+  - @maroonedsoftware/appconfig@2.8.0
+  - @maroonedsoftware/multipart@1.4.0
+
 ## 0.5.1
 
 ### Patch Changes

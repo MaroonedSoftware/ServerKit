@@ -1,6 +1,6 @@
 {
   "name": "@maroonedsoftware/whatsapp",
-  "version": "2.1.2",
+  "version": "2.2.0",
   "description": "WhatsApp Cloud API utilities for ServerKit.",
   "author": {
     "name": "Marooned Software",
