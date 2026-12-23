@@ -499,6 +499,9 @@ export abstract class ServerKitServerBuilderBase {
       if (remainingMs === undefined) return;
       timer = setTimeout(() => {
         this.logger.warn(`Shutdown of ${module.name} was still running when the budget ran out`);
+        // A timer can fire just before the clock reaches the deadline, which would leave the next hook
+        // a sliver of time and start it. The timer firing is what ends the budget.
+        this.shutdownDeadline = -Infinity;
         resolve();
       }, remainingMs);
     });

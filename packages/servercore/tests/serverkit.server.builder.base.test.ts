@@ -425,6 +425,30 @@ describe('ServerKitServerBuilderBase', () => {
       expect(exitSpy).toHaveBeenCalled();
     });
 
+    it('skips the remaining hooks once the budget timer has fired, even if the clock says there is time left', async () => {
+      const after = vi.fn().mockResolvedValue(undefined);
+      const logger = createLogger();
+      const builder = new TestServerBuilder();
+      await builder.setup(config, logger, [
+        createModule({ name: 'after', shutdown: after }),
+        createModule({ name: 'hanging', shutdown: () => new Promise<void>(() => {}) }),
+      ]);
+      server = await builder.start(0, { shutdownBudgetMs: 30 });
+      // A timer may fire a fraction of a millisecond early. Stopped clocks make that gap permanent.
+      const wall = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+      const monotonic = vi.spyOn(performance, 'now').mockReturnValue(performance.now());
+
+      try {
+        await builder.internals.shutdown();
+      } finally {
+        wall.mockRestore();
+        monotonic.mockRestore();
+      }
+
+      expect(after).not.toHaveBeenCalled();
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Skipping shutdown of after'));
+    });
+
     it('cancels the budget backstop once shutdown has finished', async () => {
       const builder = new TestServerBuilder();
       await builder.setup(config, createLogger(), [createModule()]);
