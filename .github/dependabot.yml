@@ -8,6 +8,9 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    # Major versions stay out of the group, so each gets a pull request of its own: they rename inputs,
+    # and the checks do not run the deploy job that would show it.
     groups:
       actions:
         patterns: ['*']
+        update-types: [minor, patch]
