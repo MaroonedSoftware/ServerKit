@@ -15,6 +15,12 @@ export interface SocketLike {
   onMessage(listener: (text: string) => void): void;
   /** Registers the listener for the socket closing, for whatever reason. */
   onClose(listener: (code?: number, reason?: string) => void): void;
+  /**
+   * Registers the listener for WebSocket ping frames, if the transport exposes them (`ws` does, the
+   * platform `WebSocket` does not). Slack pings every few seconds, and nothing else on a quiet
+   * connection shows it is still alive, so supply this if you can.
+   */
+  onPing?(listener: () => void): void;
 }
 
 /** Opens a {@link SocketLike} to `url`. May answer synchronously or with a promise. */

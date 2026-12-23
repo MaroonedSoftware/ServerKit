@@ -388,7 +388,7 @@ await socketMode.start();
 socketMode.stop();
 ```
 
-`SocketLike` is the whole transport contract: `send(text)`, `close(code?, reason?)`, `onMessage(listener)`, and `onClose(listener)`. `connect` may answer with the socket or a promise of one.
+`SocketLike` is the whole transport contract: `send(text)`, `close(code?, reason?)`, `onMessage(listener)`, and `onClose(listener)`, plus an optional `onPing(listener)`. `connect` may answer with the socket or a promise of one.
 
 How it behaves:
 
@@ -397,8 +397,10 @@ How it behaves:
 - `hello` sets `isReady`.
 - `disconnect` with `refresh_requested` or `warning` opens a fresh URL and moves to it before closing the old socket. `link_disabled` stops the client and calls `onError`.
 - Any other close reconnects with backoff: 1s doubling to 30s (configurable through `backoff`), reset by the next `hello`.
+- A connection that does not open within `connectTimeoutMs` (30s), or then does not say `hello` within the same time, is dropped and retried.
+- **Implement `onPing` if your transport exposes ping frames.** Slack pings every few seconds, and on a quiet connection nothing else shows it is alive. From the first ping on, a connection that goes `pingTimeoutMs` (30s) without a ping or a frame is replaced. With the `ws` package that is `onPing: listener => ws.on('ping', () => listener())`. The platform `WebSocket` hides pings: there, a connection that dies without a close is only replaced once it outlives the lifetime Slack announced in `hello`, which is hours.
 - `start()` rejects if the first URL or socket cannot be opened. Later reconnects retry instead.
-- `stop()` closes the socket and cancels any pending reconnect. The client never reconnects after it.
+- `stop()` closes the socket and cancels any attempt in flight or pending. The client does not reconnect until you call `start()` again.
 
 ## Use with `@maroonedsoftware/comms`
 

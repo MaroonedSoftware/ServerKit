@@ -104,16 +104,18 @@ guard.
 
 ### `./socketmode`
 
-| Export                                   | Kind      | Shape                                                                                                              | Notes                                                               |
-| ---------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- |
-| `SocketModeClient`                       | class     | `new SocketModeClient({ openUrl, connect, handlers, logger, onError?, backoff? })`, `start()`, `stop()`, `isReady` | Acks every envelope before its handler runs.                        |
-| `SocketLike`                             | interface | `send(text)`, `close(code?, reason?)`, `onMessage(listener)`, `onClose(listener)`                                  | The whole transport contract. Same shape as discord's `SocketLike`. |
-| `SocketConnect`                          | type      | `(url) => SocketLike \| Promise<SocketLike>`                                                                       | —                                                                   |
-| `SocketModeHandlers`                     | type      | `{ onEventsApi?, onSlashCommand?, onInteractive? }`                                                                | Each gets `(payload, SocketModeEnvelopeMeta)`.                      |
-| `SocketModeEnvelopeMeta`                 | type      | `{ envelopeId, retryAttempt?, retryReason? }`                                                                      | —                                                                   |
-| `SocketModeClientOptions`                | type      | —                                                                                                                  | —                                                                   |
-| `SOCKET_MODE_DEFAULT_BACKOFF_INITIAL_MS` | constant  | `1_000`                                                                                                            | —                                                                   |
-| `SOCKET_MODE_DEFAULT_BACKOFF_MAX_MS`     | constant  | `30_000`                                                                                                           | —                                                                   |
+| Export                                   | Kind      | Shape                                                                                                                                                 | Notes                                                                         |
+| ---------------------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `SocketModeClient`                       | class     | `new SocketModeClient({ openUrl, connect, handlers, logger, onError?, backoff?, connectTimeoutMs?, pingTimeoutMs? })`, `start()`, `stop()`, `isReady` | Acks every envelope before its handler runs.                                  |
+| `SocketLike`                             | interface | `send(text)`, `close(code?, reason?)`, `onMessage(listener)`, `onClose(listener)`                                                                     | The whole transport contract. Discord's, plus an optional `onPing(listener)`. |
+| `SocketConnect`                          | type      | `(url) => SocketLike \| Promise<SocketLike>`                                                                                                          | —                                                                             |
+| `SocketModeHandlers`                     | type      | `{ onEventsApi?, onSlashCommand?, onInteractive? }`                                                                                                   | Each gets `(payload, SocketModeEnvelopeMeta)`.                                |
+| `SocketModeEnvelopeMeta`                 | type      | `{ envelopeId, retryAttempt?, retryReason? }`                                                                                                         | —                                                                             |
+| `SocketModeClientOptions`                | type      | —                                                                                                                                                     | —                                                                             |
+| `SOCKET_MODE_DEFAULT_BACKOFF_INITIAL_MS` | constant  | `1_000`                                                                                                                                               | —                                                                             |
+| `SOCKET_MODE_DEFAULT_CONNECT_TIMEOUT_MS` | constant  | `30_000`                                                                                                                                              | To open, then again for `hello`.                                              |
+| `SOCKET_MODE_DEFAULT_PING_TIMEOUT_MS`    | constant  | `30_000`                                                                                                                                              | Needs `onPing` on the socket.                                                 |
+| `SOCKET_MODE_DEFAULT_BACKOFF_MAX_MS`     | constant  | `30_000`                                                                                                                                              | —                                                                             |
 
 ## Canonical usage
 
@@ -191,6 +193,9 @@ await dispatchSlackCommand(router, client, payload);
 - **Socket Mode acks are always empty.** The client acks before the handler runs, so a handler's
   return value is discarded; `view_submission` `response_action` errors cannot be sent that way.
   Reply through `response_url` or the Web API.
+- **A Socket Mode socket should implement `onPing`.** Without it (the platform `WebSocket` cannot), a
+  connection that dies without a close goes unnoticed for hours, until the lifetime Slack announced
+  in `hello` runs out. With `ws`: `onPing: listener => ws.on('ping', () => listener())`.
 - **`verifySlackSignature` throws; `SlackSignaturePolicy` denies.** Same logic, two shapes.
 - **`signingSecret` is optional** because a Socket Mode app never verifies a request. Without it,
   verification fails closed with reason `missing_signing_secret`; it never checks against an empty key.
@@ -219,6 +224,7 @@ src/
   client/slack.logger.adapter.ts adaptLogger, redactSlackUrl
   comms.ts                    Subpath entry — notifier, render, and the three dispatch functions
   slack.socket.ts             SocketLike, SocketConnect
+  slack.socket.opener.ts      openSocket (internal: timeout and abort around connect)
   client/slack.socket.mode.client.ts SocketModeClient
   socketmode.ts               Subpath entry — SocketLike and SocketModeClient
 ```

@@ -1,6 +1,7 @@
 import { Logger } from '@maroonedsoftware/logger';
 import { DiscordError } from '../discord.error.js';
 import type { SocketConnect, SocketLike } from '../discord.socket.js';
+import { closeQuietly, openSocket } from '../discord.socket.opener.js';
 
 /** Gateway API version the client speaks. */
 export const DISCORD_GATEWAY_VERSION = 10;
@@ -8,6 +9,14 @@ export const DISCORD_GATEWAY_VERSION = 10;
 export const GATEWAY_DEFAULT_BACKOFF_INITIAL_MS = 1_000;
 /** Default ceiling (ms) the reconnect delay doubles up to. */
 export const GATEWAY_DEFAULT_BACKOFF_MAX_MS = 30_000;
+/** Default time (ms) allowed for a socket to open, and then for its Hello. */
+export const GATEWAY_DEFAULT_CONNECT_TIMEOUT_MS = 30_000;
+
+/**
+ * Reconnects in a row without `READY` or `RESUMED` after which the session is given up. Its
+ * `resume_gateway_url` names one host, which may be gone for good.
+ */
+const MAX_RESUME_ATTEMPTS = 5;
 
 /** Gateway opcodes the client sends or handles. */
 export const GatewayOpcode = {
@@ -61,6 +70,11 @@ export type GatewayClientOptions = {
   onError?: (error: DiscordError) => void;
   /** Reconnect backoff after an unexpected close: `initialMs` doubling up to `maxMs`. */
   backoff?: { initialMs?: number; maxMs?: number };
+  /**
+   * How long `gatewayUrl` and `connect` together may take, and then how long to wait for Hello,
+   * before giving up on the connection and trying another. Defaults to 30 seconds.
+   */
+  connectTimeoutMs?: number;
   /** `properties` for Identify. Defaults to `{ os: process.platform, browser: 'serverkit', device: 'serverkit' }`. */
   properties?: { os: string; browser: string; device: string };
   /** Source of randomness for heartbeat jitter and the Invalid Session delay, in `[0, 1)`. Defaults to `Math.random`. */
@@ -80,11 +94,12 @@ type GatewayFrame = { op: number; d?: unknown; s?: number | null; t?: string | n
  * - Hello starts the heartbeat (the first beat jittered), then Identifies, or
  *   Resumes when a session is held.
  * - A beat that finds the last one unacknowledged means a zombie connection:
- *   it closes and resumes.
+ *   it closes and resumes. So does a connection that never says Hello.
  * - Reconnect (op 7) resumes. Invalid Session (op 9) resumes when Discord says
  *   it can, and otherwise identifies afresh after 1–5 seconds.
  * - Fatal close codes (4004, 4010–4014) stop the client and report through
- *   `onError`. Any other close resumes, with backoff, until {@link stop}.
+ *   `onError`. Any other close resumes, with backoff, until {@link stop}. After
+ *   five failures in a row it identifies afresh instead.
  *
  * @example
  * ```ts
@@ -116,7 +131,10 @@ export class GatewayClient {
 
   private heartbeatTimer?: ReturnType<typeof setTimeout>;
   private heartbeatAcked = true;
+  private helloTimer?: ReturnType<typeof setTimeout>;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
+  /** The connection attempt in flight. There is never more than one. */
+  private opening?: AbortController;
 
   constructor(private readonly options: GatewayClientOptions) {}
 
@@ -151,16 +169,27 @@ export class GatewayClient {
 
   /**
    * Closes the connection with 1000, which ends the session, and cancels any
-   * pending reconnect. It never reconnects after this.
+   * attempt in flight or pending. It never reconnects after this, until the
+   * next {@link start}.
    */
   stop(): void {
     this.stopped = true;
+    this.opening?.abort();
+    this.opening = undefined;
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = undefined;
+    this.dropSocket(1000, 'stopped');
+    this.clearSession();
+  }
+
+  /** Lets go of the current socket, so nothing it does later counts, and closes it. */
+  private dropSocket(code: number, reason: string): void {
+    this.clearConnectionTimers();
     this.ready = false;
-    this.clearTimers();
     this.generation++;
     const socket = this.socket;
     this.socket = undefined;
-    socket?.close(1000, 'stopped');
+    if (socket) closeQuietly(socket, code, reason);
   }
 
   private get canResume(): boolean {
@@ -169,19 +198,40 @@ export class GatewayClient {
 
   /** Opens a socket and makes it current. Resumes on `resume_gateway_url` when asked and possible. */
   private async open(resume: boolean): Promise<void> {
-    const resuming = resume && this.canResume;
-    const base = resuming && this.resumeUrl ? this.resumeUrl : await this.options.gatewayUrl();
-    if (this.stopped) return;
-    const socket = await this.options.connect(gatewayQuery(base));
-    if (this.stopped) {
-      socket.close(1000, 'stopped');
+    const resumeUrl = resume && this.canResume && this.attempts <= MAX_RESUME_ATTEMPTS ? this.resumeUrl : undefined;
+    const opening = new AbortController();
+    this.opening = opening;
+    let socket: SocketLike | undefined;
+    try {
+      socket = await openSocket({
+        url: async () => gatewayQuery(resumeUrl ?? (await this.options.gatewayUrl())),
+        connect: this.options.connect,
+        timeoutMs: this.connectTimeoutMs,
+        signal: opening.signal,
+      });
+    } catch (error) {
+      // A failure that lands after `stop` must not touch a client that may have started again.
+      if (opening.signal.aborted) return;
+      this.opening = undefined;
+      throw error;
+    }
+    if (!socket) return;
+    if (opening.signal.aborted) {
+      closeQuietly(socket, 1000, 'stopped');
       return;
     }
+    this.opening = undefined;
+    // Identifying starts a new session, so nothing of the old one may leak into it.
+    if (resumeUrl === undefined) this.clearSession();
 
     const generation = ++this.generation;
     this.socket = socket;
-    this.resuming = resuming;
+    this.resuming = resumeUrl !== undefined;
     this.ready = false;
+    this.helloTimer = setTimeout(() => {
+      this.options.logger.warn('Discord Gateway sent no Hello; reconnecting');
+      this.reconnect(true, this.nextBackoff());
+    }, this.connectTimeoutMs);
     socket.onMessage(text => {
       if (generation === this.generation) this.onFrame(text);
     });
@@ -191,11 +241,9 @@ export class GatewayClient {
   }
 
   private onFrame(text: string): void {
-    let frame: GatewayFrame;
-    try {
-      frame = JSON.parse(text) as GatewayFrame;
-    } catch {
-      this.options.logger.warn('Discord Gateway frame is not JSON', { length: text.length });
+    const frame = parseFrame(text);
+    if (!frame) {
+      this.options.logger.warn('Discord Gateway frame is not a JSON object', { length: text.length });
       return;
     }
 
@@ -214,12 +262,12 @@ export class GatewayClient {
         return;
       case GatewayOpcode.RECONNECT:
         this.options.logger.info('Discord Gateway asked to reconnect');
-        this.reconnect(true, 0);
+        this.reconnect(true, this.resumeDelay());
         return;
       case GatewayOpcode.INVALID_SESSION:
         if (frame.d === true) {
           this.options.logger.info('Discord Gateway session invalid; resuming');
-          this.reconnect(true, 0);
+          this.reconnect(true, this.resumeDelay());
         } else {
           this.options.logger.info('Discord Gateway session invalid; identifying afresh');
           this.clearSession();
@@ -236,6 +284,8 @@ export class GatewayClient {
       this.options.logger.warn('Discord Gateway Hello carried no heartbeat interval');
       return;
     }
+    clearTimeout(this.helloTimer);
+    this.helloTimer = undefined;
     this.startHeartbeat(interval);
 
     if (this.resuming && this.canResume) {
@@ -281,7 +331,7 @@ export class GatewayClient {
     if (this.stopped) return;
     this.ready = false;
     this.socket = undefined;
-    this.clearHeartbeat();
+    this.clearConnectionTimers();
 
     if (code !== undefined && GATEWAY_FATAL_CLOSE_CODES.has(code)) {
       this.fail(fatalCloseError(code));
@@ -301,12 +351,7 @@ export class GatewayClient {
    * keeping the session resumable, and opens a new one after `delay` ms.
    */
   private reconnect(resume: boolean, delay: number): void {
-    this.clearHeartbeat();
-    this.ready = false;
-    this.generation++;
-    const socket = this.socket;
-    this.socket = undefined;
-    socket?.close(RESUMABLE_CLOSE_CODE, 'reconnecting');
+    this.dropSocket(RESUMABLE_CLOSE_CODE, 'reconnecting');
     this.scheduleOpen(resume, delay);
   }
 
@@ -333,6 +378,11 @@ export class GatewayClient {
     });
   }
 
+  /** Resumes at once from a connection that was ready, and backs off from one that never was, so it cannot spin. */
+  private resumeDelay(): number {
+    return this.ready ? 0 : this.nextBackoff();
+  }
+
   /** The next reconnect delay: `initialMs` doubling up to `maxMs`, reset by `READY` or `RESUMED`. */
   private nextBackoff(): number {
     const initial = this.options.backoff?.initialMs ?? GATEWAY_DEFAULT_BACKOFF_INITIAL_MS;
@@ -350,14 +400,19 @@ export class GatewayClient {
         return;
       }
       this.heartbeatAcked = false;
-      this.send({ op: GatewayOpcode.HEARTBEAT, d: this.seq ?? null });
       this.heartbeatTimer = setTimeout(beat, interval);
+      this.send({ op: GatewayOpcode.HEARTBEAT, d: this.seq ?? null });
     };
     this.heartbeatTimer = setTimeout(beat, Math.floor(interval * this.random()));
   }
 
   private send(frame: { op: number; d: unknown }): void {
-    this.socket?.send(JSON.stringify(frame));
+    try {
+      this.socket?.send(JSON.stringify(frame));
+    } catch (error) {
+      this.options.logger.warn('Discord Gateway frame could not be sent; reconnecting', { op: frame.op, error });
+      this.reconnect(true, this.nextBackoff());
+    }
   }
 
   private random(): number {
@@ -375,10 +430,14 @@ export class GatewayClient {
     this.heartbeatTimer = undefined;
   }
 
-  private clearTimers(): void {
+  private clearConnectionTimers(): void {
     this.clearHeartbeat();
-    clearTimeout(this.reconnectTimer);
-    this.reconnectTimer = undefined;
+    clearTimeout(this.helloTimer);
+    this.helloTimer = undefined;
+  }
+
+  private get connectTimeoutMs(): number {
+    return this.options.connectTimeoutMs ?? GATEWAY_DEFAULT_CONNECT_TIMEOUT_MS;
   }
 
   private fail(error: DiscordError): void {
@@ -387,6 +446,15 @@ export class GatewayClient {
     this.options.onError?.(error);
   }
 }
+
+const parseFrame = (text: string): GatewayFrame | undefined => {
+  try {
+    const frame: unknown = JSON.parse(text);
+    return typeof frame === 'object' && frame !== null ? (frame as GatewayFrame) : undefined;
+  } catch {
+    return undefined;
+  }
+};
 
 /** `url` with the version and encoding query the client speaks. */
 const gatewayQuery = (url: string): string => {

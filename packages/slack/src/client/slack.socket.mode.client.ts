@@ -4,11 +4,21 @@ import { SlackError } from '../slack.error.js';
 import type { SlackEventCallback } from '../slack.event.handler.js';
 import type { SlackInteractionPayload } from '../slack.interaction.handler.js';
 import type { SocketConnect, SocketLike } from '../slack.socket.js';
+import { closeQuietly, openSocket } from '../slack.socket.opener.js';
 
 /** Default first reconnect delay (ms) after an unexpected close. */
 export const SOCKET_MODE_DEFAULT_BACKOFF_INITIAL_MS = 1_000;
 /** Default ceiling (ms) the reconnect delay doubles up to. */
 export const SOCKET_MODE_DEFAULT_BACKOFF_MAX_MS = 30_000;
+/** Default time (ms) allowed for a socket to open, and then for its `hello`. */
+export const SOCKET_MODE_DEFAULT_CONNECT_TIMEOUT_MS = 30_000;
+/** Default time (ms) without a ping or a frame before a connection counts as dead. */
+export const SOCKET_MODE_DEFAULT_PING_TIMEOUT_MS = 30_000;
+
+/** How long (ms) past the lifetime Slack announced to wait for its `disconnect` before refreshing anyway. */
+const LIFETIME_GRACE_MS = 60_000;
+/** The longest delay `setTimeout` honours. A longer one fires at once. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /** Envelope metadata handed to every Socket Mode handler alongside the payload. */
 export type SocketModeEnvelopeMeta = {
@@ -48,6 +58,16 @@ export type SocketModeClientOptions = {
   onError?: (error: SlackError) => void;
   /** Reconnect backoff after an unexpected close: `initialMs` doubling up to `maxMs`. */
   backoff?: { initialMs?: number; maxMs?: number };
+  /**
+   * How long `openUrl` and `connect` together may take, and then how long to wait for `hello`,
+   * before giving up on the connection and trying another. Defaults to 30 seconds.
+   */
+  connectTimeoutMs?: number;
+  /**
+   * How long a connection may go without a ping or a frame before it is replaced. Applies from the
+   * first ping, so only to a socket that implements `onPing`. Defaults to 30 seconds.
+   */
+  pingTimeoutMs?: number;
 };
 
 type SocketModeFrame = {
@@ -57,6 +77,8 @@ type SocketModeFrame = {
   reason?: string;
   retry_attempt?: number;
   retry_reason?: string;
+  /** On `hello`: how many seconds Slack expects to keep the connection. */
+  debug_info?: { approximate_connection_time?: number };
 };
 
 /**
@@ -70,6 +92,9 @@ type SocketModeFrame = {
  * - `disconnect` with `refresh_requested` or `warning` opens a fresh URL and moves over to it before
  *   closing the old socket. `link_disabled` stops the client and reports through `onError`.
  * - Any other close reconnects with exponential backoff, until {@link stop}.
+ * - A connection that never says `hello`, or whose pings stop, is dropped and reconnected. Without
+ *   `onPing` on the socket, one that dies silently is only replaced once it outlives the lifetime
+ *   Slack announced in `hello`, which is hours.
  *
  * @example
  * ```ts
@@ -88,6 +113,12 @@ export class SocketModeClient {
   private generation = 0;
   private attempts = 0;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
+  /** Waits for `hello`, and after it for the announced lifetime to run out. */
+  private lifetimeTimer?: ReturnType<typeof setTimeout>;
+  /** Runs from the first ping, and restarts on every ping or frame. */
+  private pingTimer?: ReturnType<typeof setTimeout>;
+  /** The connection attempt in flight. There is never more than one. */
+  private opening?: AbortController;
   private stopped = true;
   private ready = false;
 
@@ -116,27 +147,53 @@ export class SocketModeClient {
     }
   }
 
-  /** Closes the connection and cancels any pending reconnect. It never reconnects after this. */
+  /**
+   * Closes the connection and cancels any attempt in flight or pending. It never reconnects after
+   * this, until the next {@link start}.
+   */
   stop(): void {
     this.stopped = true;
-    this.ready = false;
+    this.opening?.abort();
+    this.opening = undefined;
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = undefined;
+    this.dropSocket('stopped');
+  }
+
+  /** Lets go of the current socket, so nothing it does later counts, and closes it. */
+  private dropSocket(reason: string): void {
+    this.clearLiveness();
+    this.ready = false;
     this.generation++;
     const socket = this.socket;
     this.socket = undefined;
-    socket?.close(1000, 'stopped');
+    if (socket) closeQuietly(socket, 1000, reason);
   }
 
   /** Opens a fresh URL and socket, and makes it current. Any previous socket is closed after. */
   private async open(): Promise<void> {
-    const url = await this.options.openUrl();
-    if (this.stopped) return;
-    const socket = await this.options.connect(url);
-    if (this.stopped) {
-      socket.close(1000, 'stopped');
+    const opening = new AbortController();
+    this.opening = opening;
+    let socket: SocketLike | undefined;
+    try {
+      socket = await openSocket({
+        url: this.options.openUrl,
+        connect: this.options.connect,
+        timeoutMs: this.connectTimeoutMs,
+        signal: opening.signal,
+      });
+    } catch (error) {
+      // A failure that lands after `stop` must not touch a client that may have started again.
+      if (opening.signal.aborted) return;
+      this.opening = undefined;
+      throw error;
+    }
+    if (!socket) return;
+    if (opening.signal.aborted) {
+      closeQuietly(socket, 1000, 'stopped');
       return;
     }
+    this.opening = undefined;
 
     const generation = ++this.generation;
     const previous = this.socket;
@@ -145,33 +202,46 @@ export class SocketModeClient {
     // A refresh can land while a close-triggered reconnect is pending; this socket supersedes it.
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = undefined;
+    this.clearLiveness();
+    this.lifetimeTimer = setTimeout(() => this.onDead('no hello'), this.connectTimeoutMs);
     socket.onMessage(text => {
-      if (generation === this.generation) this.onFrame(socket, text);
+      if (generation !== this.generation) return;
+      if (this.pingTimer) this.restartPingTimer();
+      this.onFrame(socket, text);
+    });
+    socket.onPing?.(() => {
+      if (generation === this.generation) this.restartPingTimer();
     });
     socket.onClose((code, reason) => {
       if (generation === this.generation) this.onClose(code, reason);
     });
-    previous?.close(1000, 'replaced');
+    if (previous) closeQuietly(previous, 1000, 'replaced');
   }
 
   private onFrame(socket: SocketLike, text: string): void {
-    let frame: SocketModeFrame;
-    try {
-      frame = JSON.parse(text) as SocketModeFrame;
-    } catch {
-      this.options.logger.warn('Slack Socket Mode frame is not JSON', { length: text.length });
+    const frame = parseFrame(text);
+    if (!frame) {
+      this.options.logger.warn('Slack Socket Mode frame is not a JSON object', { length: text.length });
       return;
     }
 
     // Ack first, whatever the envelope holds, so no handler can make Slack wait.
     if (frame.envelope_id) {
-      socket.send(JSON.stringify({ envelope_id: frame.envelope_id }));
+      try {
+        socket.send(JSON.stringify({ envelope_id: frame.envelope_id }));
+      } catch (error) {
+        // Slack delivers an envelope it saw no ack for again, so running the handler would repeat it.
+        this.options.logger.warn('Slack Socket Mode ack could not be sent', { envelopeId: frame.envelope_id, error });
+        this.onDead('send failed');
+        return;
+      }
     }
 
     switch (frame.type) {
       case 'hello':
         this.ready = true;
         this.attempts = 0;
+        this.onHello(frame.debug_info?.approximate_connection_time);
         this.options.logger.info('Slack Socket Mode connected');
         return;
       case 'disconnect':
@@ -215,33 +285,75 @@ export class SocketModeClient {
       return;
     }
     this.options.logger.info('Slack Socket Mode asked to reconnect', { reason });
-    this.open().catch((error: unknown) => {
-      this.options.logger.warn('Slack Socket Mode refresh failed; backing off', { error });
-      this.scheduleReconnect();
-    });
+    this.reopen();
+  }
+
+  /** Ends the wait for `hello`, and plans for a connection that outlives its announced lifetime unannounced. */
+  private onHello(lifetimeSeconds: number | undefined): void {
+    clearTimeout(this.lifetimeTimer);
+    this.lifetimeTimer = undefined;
+    if (typeof lifetimeSeconds !== 'number' || !(lifetimeSeconds > 0)) return;
+    this.lifetimeTimer = setTimeout(
+      () => {
+        this.options.logger.info('Slack Socket Mode connection outlived its lifetime; refreshing');
+        this.reopen();
+      },
+      Math.min(lifetimeSeconds * 1_000 + LIFETIME_GRACE_MS, MAX_TIMER_MS),
+    );
+  }
+
+  private restartPingTimer(): void {
+    clearTimeout(this.pingTimer);
+    this.pingTimer = setTimeout(() => this.onDead('no ping'), this.options.pingTimeoutMs ?? SOCKET_MODE_DEFAULT_PING_TIMEOUT_MS);
+  }
+
+  /** Gives up on a connection that is open in name only, and reconnects with backoff. */
+  private onDead(reason: string): void {
+    this.options.logger.warn('Slack Socket Mode connection is dead; reconnecting', { reason });
+    this.dropSocket(reason);
+    this.scheduleReconnect();
   }
 
   private onClose(code: number | undefined, reason: string | undefined): void {
     if (this.stopped) return;
+    this.clearLiveness();
     this.ready = false;
     this.socket = undefined;
     this.options.logger.warn('Slack Socket Mode connection closed', { code, reason });
     this.scheduleReconnect();
   }
 
+  /** Opens a new connection now, backing off if it fails, unless one is already being opened. */
+  private reopen(): void {
+    if (this.stopped || this.opening) return;
+    this.open().catch((error: unknown) => {
+      this.options.logger.warn('Slack Socket Mode reconnect failed; backing off', { error });
+      this.scheduleReconnect();
+    });
+  }
+
   private scheduleReconnect(): void {
-    if (this.stopped || this.reconnectTimer) return;
+    // An attempt in flight either succeeds or schedules the next one itself.
+    if (this.stopped || this.reconnectTimer || this.opening) return;
     const initial = this.options.backoff?.initialMs ?? SOCKET_MODE_DEFAULT_BACKOFF_INITIAL_MS;
     const max = this.options.backoff?.maxMs ?? SOCKET_MODE_DEFAULT_BACKOFF_MAX_MS;
     const delay = Math.min(initial * 2 ** this.attempts, max);
     this.attempts++;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = undefined;
-      this.open().catch((error: unknown) => {
-        this.options.logger.warn('Slack Socket Mode reconnect failed; backing off', { error });
-        this.scheduleReconnect();
-      });
+      this.reopen();
     }, delay);
+  }
+
+  private get connectTimeoutMs(): number {
+    return this.options.connectTimeoutMs ?? SOCKET_MODE_DEFAULT_CONNECT_TIMEOUT_MS;
+  }
+
+  private clearLiveness(): void {
+    clearTimeout(this.lifetimeTimer);
+    this.lifetimeTimer = undefined;
+    clearTimeout(this.pingTimer);
+    this.pingTimer = undefined;
   }
 
   private fail(error: SlackError): void {
@@ -250,3 +362,12 @@ export class SocketModeClient {
     this.options.onError?.(error);
   }
 }
+
+const parseFrame = (text: string): SocketModeFrame | undefined => {
+  try {
+    const frame: unknown = JSON.parse(text);
+    return typeof frame === 'object' && frame !== null ? frame : undefined;
+  } catch {
+    return undefined;
+  }
+};

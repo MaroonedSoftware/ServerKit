@@ -8,12 +8,14 @@ import { makeLogger } from './helpers.js';
 class FakeSocket implements SocketLike {
   readonly sent: string[] = [];
   closed?: { code?: number; reason?: string };
+  failSends = false;
   private messageListener?: (text: string) => void;
   private closeListener?: (code?: number, reason?: string) => void;
 
   constructor(readonly url: string) {}
 
   send(text: string): void {
+    if (this.failSends) throw new Error('socket is not open');
     this.sent.push(text);
   }
   close(code?: number, reason?: string): void {
@@ -34,6 +36,28 @@ class FakeSocket implements SocketLike {
     this.closeListener?.(code, 'gone');
   }
 }
+
+/** A socket whose transport also exposes WebSocket pings. */
+class PingingSocket extends FakeSocket {
+  private pingListener?: () => void;
+  onPing(listener: () => void): void {
+    this.pingListener = listener;
+  }
+  ping(): void {
+    this.pingListener?.();
+  }
+}
+
+/** A promise the test settles by hand. */
+const deferred = <T>() => {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+};
 
 /** Lets pending promise callbacks (the handler dispatch, an `open`) run. */
 const flush = async () => {
@@ -179,6 +203,7 @@ describe('SocketModeClient', () => {
     expect(client.isReady).toBe(false);
 
     // The old socket's own close does not trigger another reconnect.
+    sockets[1]!.receive({ type: 'hello' });
     await vi.runAllTimersAsync();
     expect(openUrl).toHaveBeenCalledTimes(2);
   });
@@ -291,5 +316,235 @@ describe('SocketModeClient', () => {
     socket.receive({ type: 'hello' });
 
     expect(client.isReady).toBe(true);
+  });
+
+  describe('stop and start while a connection is opening', () => {
+    it('ends up with one socket when stop and start land while openUrl is pending', async () => {
+      const { client, sockets, openUrl, connect } = setup();
+      const slow = deferred<string>();
+      openUrl.mockReturnValueOnce(slow.promise);
+
+      const first = client.start();
+      client.stop();
+      await client.start();
+      slow.resolve('wss://slack.test/stale');
+      await first;
+      await flush();
+
+      expect(connect).toHaveBeenCalledOnce();
+      expect(sockets).toHaveLength(1);
+      expect(sockets[0]!.closed).toBeUndefined();
+    });
+
+    it('closes the socket of an abandoned start, and ignores what it sends', async () => {
+      const onSlashCommand = vi.fn();
+      const { client, sockets, connect } = setup({ onSlashCommand });
+      const stale = new FakeSocket('wss://stale');
+      const slow = deferred<FakeSocket>();
+      connect.mockReturnValueOnce(slow.promise as never);
+
+      const first = client.start();
+      await flush();
+      client.stop();
+      await client.start();
+      slow.resolve(stale);
+      await first;
+      await flush();
+      stale.receive(envelope('slash_commands', {}));
+      await flush();
+
+      expect(stale.closed?.code).toBe(1000);
+      expect(onSlashCommand).not.toHaveBeenCalled();
+      sockets[0]!.receive({ type: 'hello' });
+      expect(client.isReady).toBe(true);
+    });
+
+    it('keeps the new run going when the abandoned start fails', async () => {
+      const { client, sockets, openUrl } = setup();
+      const slow = deferred<string>();
+      openUrl.mockReturnValueOnce(slow.promise);
+
+      const first = client.start();
+      client.stop();
+      await client.start();
+      slow.reject(new Error('late failure'));
+      await first;
+
+      sockets[0]!.drop();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sockets).toHaveLength(2);
+    });
+
+    it('settles a start that stop abandoned, even if connect never answers', async () => {
+      const { client, connect } = setup();
+      connect.mockReturnValueOnce(new Promise(() => {}) as never);
+
+      const first = client.start();
+      await flush();
+      client.stop();
+
+      await expect(first).resolves.toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('opens one new connection for two disconnect notices in a row', async () => {
+      const { client, sockets, openUrl } = setup();
+      await client.start();
+      sockets[0]!.receive({ type: 'hello' });
+
+      sockets[0]!.receive({ type: 'disconnect', reason: 'warning' });
+      sockets[0]!.receive({ type: 'disconnect', reason: 'refresh_requested' });
+      await flush();
+
+      expect(openUrl).toHaveBeenCalledTimes(2);
+      expect(sockets).toHaveLength(2);
+    });
+
+    it('does not open a second connection when the old socket closes during a refresh', async () => {
+      const { client, sockets, openUrl } = setup();
+      await client.start();
+      sockets[0]!.receive({ type: 'hello' });
+      const slow = deferred<string>();
+      openUrl.mockReturnValueOnce(slow.promise);
+
+      sockets[0]!.receive({ type: 'disconnect', reason: 'warning' });
+      sockets[0]!.drop();
+      await vi.advanceTimersByTimeAsync(5_000);
+      slow.resolve('wss://slack.test/refreshed');
+      await flush();
+
+      expect(openUrl).toHaveBeenCalledTimes(2);
+      expect(sockets).toHaveLength(2);
+      expect(sockets[1]!.closed).toBeUndefined();
+    });
+  });
+
+  describe('liveness', () => {
+    const helloFor = (seconds: number) => ({ type: 'hello', debug_info: { approximate_connection_time: seconds } });
+
+    it('replaces a connection that never says hello', async () => {
+      const { client, sockets } = setup();
+      await client.start();
+
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(sockets[0]!.closed).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sockets[0]!.closed?.code).toBe(1000);
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(sockets).toHaveLength(2);
+    });
+
+    it('gives up on a reconnect that never opens, and closes its socket if it arrives late', async () => {
+      const { client, sockets, connect } = setup();
+      await client.start();
+      sockets[0]!.receive({ type: 'hello' });
+      const late = new FakeSocket('wss://late');
+      const slow = deferred<FakeSocket>();
+      connect.mockReturnValueOnce(slow.promise as never);
+
+      sockets[0]!.drop();
+      await vi.advanceTimersByTimeAsync(1_000 + 30_000 + 2_000);
+      expect(sockets).toHaveLength(2);
+
+      slow.resolve(late);
+      await flush();
+      expect(late.closed?.code).toBe(1000);
+      expect(sockets[1]!.closed).toBeUndefined();
+    });
+
+    it('rejects start when the first connection does not open in time', async () => {
+      const { client, connect } = setup();
+      connect.mockReturnValueOnce(new Promise(() => {}) as never);
+
+      const failed = expect(client.start()).rejects.toThrow('30000 ms');
+      await vi.advanceTimersByTimeAsync(30_000);
+      await failed;
+
+      await expect(client.start()).resolves.toBeUndefined();
+    });
+
+    it('replaces a connection whose pings stop, and keeps one that still gets pings or frames', async () => {
+      const { client, sockets, connect } = setup();
+      const socket = new PingingSocket('wss://pinging');
+      connect.mockReturnValueOnce(socket);
+      await client.start();
+      socket.receive({ type: 'hello' });
+
+      socket.ping();
+      await vi.advanceTimersByTimeAsync(20_000);
+      socket.ping();
+      await vi.advanceTimersByTimeAsync(20_000);
+      socket.receive(envelope('events_api', {}));
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(socket.closed).toBeUndefined();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(socket.closed?.code).toBe(1000);
+      expect(client.isReady).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sockets).toHaveLength(1); // the replacement; `socket` itself is not in the list
+    });
+
+    it('leaves a quiet connection alone when its transport has shown no pings', async () => {
+      const { client, sockets, connect } = setup();
+      const socket = new PingingSocket('wss://pinging');
+      connect.mockReturnValueOnce(socket);
+      await client.start();
+      socket.receive({ type: 'hello' });
+
+      await vi.advanceTimersByTimeAsync(600_000);
+
+      expect(socket.closed).toBeUndefined();
+      expect(sockets).toHaveLength(0);
+    });
+
+    it('refreshes a connection that outlives the lifetime Slack announced', async () => {
+      const { client, sockets } = setup();
+      await client.start();
+      sockets[0]!.receive(helloFor(3_600));
+
+      await vi.advanceTimersByTimeAsync(3_659_999);
+      expect(sockets).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(sockets).toHaveLength(2);
+      expect(sockets[0]!.closed).toEqual({ code: 1000, reason: 'replaced' });
+    });
+
+    it('leaves no timer behind after stop', async () => {
+      const { client, connect } = setup();
+      const socket = new PingingSocket('wss://pinging');
+      connect.mockReturnValueOnce(socket);
+      await client.start();
+      socket.receive(helloFor(3_600));
+      socket.ping();
+
+      client.stop();
+
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('reconnects, without running the handler, when an ack cannot be sent', async () => {
+      const onSlashCommand = vi.fn();
+      const { client, sockets } = setup({ onSlashCommand });
+      await client.start();
+      sockets[0]!.receive({ type: 'hello' });
+      sockets[0]!.failSends = true;
+
+      expect(() => sockets[0]!.receive(envelope('slash_commands', {}))).not.toThrow();
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(onSlashCommand).not.toHaveBeenCalled();
+      expect(sockets).toHaveLength(2);
+    });
+
+    it.each(['null', '42', '"text"'])('ignores the frame %s', async text => {
+      const { client, sockets, logger } = setup();
+      await client.start();
+
+      expect(() => sockets[0]!.receive(text)).not.toThrow();
+      expect(logger.warn).toHaveBeenCalled();
+    });
   });
 });
