@@ -12,6 +12,11 @@ import { PermissionsTupleRepository } from './tuples.repository.js';
  * without `user.*` was therefore still world-grantable by writing the tuple
  * directly. Wrap your repository in this to close that gap.
  *
+ * The optional listings exist here exactly when the wrapped repository has them,
+ * so checking for `listObjects` before calling it, as {@link lookupObjects} does,
+ * works the same through the wrapper. TypeScript carries that over too: wrap a
+ * repository typed as having `listObjects` and the wrapper has it.
+ *
  * Reads pass straight through, so this is safe to put in front of a production
  * repository. It is a decorator rather than a change to
  * {@link PermissionsTupleRepository} so a repository stays constructible without
@@ -23,16 +28,23 @@ import { PermissionsTupleRepository } from './tuples.repository.js';
  * await repo.write([parseTuple('document:readme.viewer@user:alice')]);
  * ```
  */
-export class ModelValidatingTupleRepository extends PermissionsTupleRepository {
+export class ModelValidatingTupleRepository<R extends PermissionsTupleRepository = PermissionsTupleRepository> extends PermissionsTupleRepository {
+  /** The wrapped repository's `listSubjects`, or `undefined` when it has none. */
+  readonly listSubjects: R['listSubjects'];
+  /** The wrapped repository's `listObjects`, or `undefined` when it has none. */
+  readonly listObjects: R['listObjects'];
+
   /**
    * @param inner - The repository that actually stores tuples.
    * @param model - Model whose relation subject declarations are enforced.
    */
   constructor(
-    private readonly inner: PermissionsTupleRepository,
+    private readonly inner: R,
     private readonly model: AuthorizationModel,
   ) {
     super();
+    this.listSubjects = inner.listSubjects?.bind(inner);
+    this.listObjects = inner.listObjects?.bind(inner);
   }
 
   /**
@@ -59,13 +71,5 @@ export class ModelValidatingTupleRepository extends PermissionsTupleRepository {
 
   async listObjectsRelatedBy(namespace: string, objectId: string, relation: string): Promise<Array<{ namespace: string; id: string }>> {
     return this.inner.listObjectsRelatedBy(namespace, objectId, relation);
-  }
-
-  async listSubjects(namespace: string, objectId: string, relation: string): Promise<RelationTuple[]> {
-    return this.inner.listSubjects?.(namespace, objectId, relation) ?? [];
-  }
-
-  async listObjects(namespace: string, relation: string, subject: Parameters<NonNullable<PermissionsTupleRepository['listObjects']>>[2]) {
-    return this.inner.listObjects?.(namespace, relation, subject) ?? [];
   }
 }

@@ -3,7 +3,10 @@ import { AuthorizationModel, computed, defineNamespace, direct, union } from '..
 import { InMemoryTupleRepository } from '../src/in.memory.repository.js';
 import { ModelValidatingTupleRepository } from '../src/model.validating.repository.js';
 import { IsPermissionsError, PermissionsError } from '../src/errors.js';
-import { parseTuple } from '../src/tuple.js';
+import { parseTuple, type RelationTuple } from '../src/tuple.js';
+import { PermissionsTupleRepository } from '../src/tuples.repository.js';
+import { lookupObjects } from '../src/lookup.objects.js';
+import { conformanceModel, verifyTupleRepository } from '../src/conformance.js';
 
 const model = new AuthorizationModel([
   defineNamespace('user', { relations: {}, permissions: {} }),
@@ -133,6 +136,49 @@ describe('ModelValidatingTupleRepository', () => {
     expect(await repo.listObjects('document', 'viewer', { kind: 'concrete', namespace: 'user', id: 'alice' })).toEqual([
       { namespace: 'document', id: 'readme' },
     ]);
+  });
+
+  describe('around a repository without the optional listings', () => {
+    /** Implements only what the contract requires. */
+    class MinimalRepository extends PermissionsTupleRepository {
+      private readonly store = new InMemoryTupleRepository();
+      write = (tuples: RelationTuple[]) => this.store.write(tuples);
+      delete = (tuples: RelationTuple[]) => this.store.delete(tuples);
+      listByObjectRelation = (namespace: string, objectId: string, relation: string) =>
+        this.store.listByObjectRelation(namespace, objectId, relation);
+      listObjectsRelatedBy = (namespace: string, objectId: string, relation: string) =>
+        this.store.listObjectsRelatedBy(namespace, objectId, relation);
+    }
+    const alice = { kind: 'concrete', namespace: 'user', id: 'alice' } as const;
+
+    it('does not claim to support them', () => {
+      const repo: PermissionsTupleRepository = new ModelValidatingTupleRepository(new MinimalRepository(), model);
+
+      expect(repo.listSubjects).toBeUndefined();
+      expect(repo.listObjects).toBeUndefined();
+    });
+
+    it('makes lookupObjects throw instead of answering that the subject has access to nothing', async () => {
+      const repo = new ModelValidatingTupleRepository(new MinimalRepository(), model);
+      await repo.write([parseTuple('document:readme.owner@user:alice')]);
+
+      await expect(lookupObjects(model, repo, 'document', 'view', alice)).rejects.toThrow(/listObjects/);
+    });
+
+    it('makes verifyTupleRepository skip their rules', async () => {
+      const report = await verifyTupleRepository(() => new ModelValidatingTupleRepository(new MinimalRepository(), conformanceModel));
+
+      expect(report.skipped).toEqual(['list.subjects.returns.tuples.on.object', 'list.objects.matches.exact.subject']);
+    });
+  });
+
+  it('answers lookupObjects through a repository that has listObjects', async () => {
+    const { repo } = makeRepo();
+    await repo.write([parseTuple('document:readme.owner@user:alice')]);
+
+    const result = await lookupObjects(model, repo, 'document', 'view', { kind: 'concrete', namespace: 'user', id: 'alice' });
+
+    expect(result.objects).toEqual([{ namespace: 'document', id: 'readme' }]);
   });
 
   it('forwards createdBy to the inner repository', async () => {
