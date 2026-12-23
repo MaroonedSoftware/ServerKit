@@ -78,7 +78,7 @@ for (const event of events) send(event);
 const unsubscribe = feed.onEvent(filter, send);
 ```
 
-See [`@maroonedsoftware/koa/serverfeed`](../koa#server-feed-sse-endpoint) for the SSE implementation of exactly this.
+See [`@maroonedsoftware/koa/serverfeed`](../koa#server-feed-sse-endpoint) for the SSE implementation, which also waits for a slow client to read the backlog before it sends more.
 
 ## API
 

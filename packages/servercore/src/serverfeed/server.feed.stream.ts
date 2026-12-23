@@ -35,9 +35,32 @@ export interface ServerFeedContext extends SseContext {
   get(header: string): string;
 }
 
-/** Frame a bus event, using its monotonic id as the `Last-Event-ID` resume key. */
+/** What a field that could not be JSON-encoded is replaced with. */
+const UNSERIALIZABLE = { unserializable: true } as const;
+
+/** Whether `JSON.stringify` accepts a value; it throws on a circular reference or a BigInt. */
+function isSerializable(value: unknown): boolean {
+  try {
+    JSON.stringify(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Frame a bus event, using its monotonic id as the `Last-Event-ID` resume key.
+ *
+ * Producers put arbitrary values in `data` (the logger bridge puts raw log params there), so an
+ * event that cannot be JSON-encoded is sent with the offending field replaced by
+ * `{ unserializable: true }`. Letting it throw would end the replay of everyone who connects
+ * while the event is still in the buffer.
+ */
 function serverFeedFrame(event: ServerFeedEvent): SseFrame {
-  return { id: event.id, event: SERVER_FEED_EVENT, data: event };
+  const data = isSerializable(event)
+    ? event
+    : Object.fromEntries(Object.entries(event).map(([key, value]) => [key, isSerializable(value) ? value : UNSERIALIZABLE]));
+  return { id: event.id, event: SERVER_FEED_EVENT, data };
 }
 
 /**
@@ -86,6 +109,12 @@ export function serverFeedFilterFromQuery(query: Record<string, unknown>): Serve
  * knows to re-seed current state from the snapshot rather than silently missing events. The
  * bus subscription is torn down with the stream.
  *
+ * The backlog is sent as fast as the client reads it: when the socket's buffer fills, the replay
+ * waits for it to drain, so a backlog of any size arrives. Events published meanwhile stay in the
+ * bus's replay buffer and follow in order, and the client is subscribed to live events once it has
+ * caught up. If it reads so slowly that the buffer evicts events it has not been sent, it gets a
+ * `resync` there too. `maxBufferedBytes` drops a client that falls behind once it is live.
+ *
  * @param ctx - The (structural) request context; its `res` is taken over for the stream.
  * @param feed - The bus to stream from.
  * @param options - Heartbeat and backpressure tuning; see {@link SseStreamOptions}.
@@ -96,11 +125,37 @@ export function handleServerFeed(ctx: ServerFeedContext, feed: ServerFeed, optio
 
   const stream = openSseStream(ctx, options);
 
-  const { events, gap } = feed.replaySince(lastId, filter);
-  if (gap) stream.event({ event: RESYNC_EVENT, data: {} });
-  for (const event of events) stream.event(serverFeedFrame(event));
+  let batch: ServerFeedEvent[] = [];
+  let next = 0;
+  /** Id of the newest event the batches so far have covered, matching the filter or not. */
+  let covered = lastId;
+  let live = false;
 
-  // Registered after the replay on purpose: if backpressure already closed the stream,
-  // `onClose` unsubscribes immediately rather than leaking the subscription.
-  stream.onClose(feed.onEvent(filter, event => stream.event(serverFeedFrame(event))));
+  const replay = (): void => {
+    while (!live && !stream.closed) {
+      const event = batch[next];
+      if (event !== undefined) {
+        next++;
+        if (!stream.event(serverFeedFrame(event))) return; // resumes on `drain`
+        continue;
+      }
+
+      const { events, gap } = feed.replaySince(covered, filter);
+      if (gap) stream.event({ event: RESYNC_EVENT, data: {} });
+      // Advanced past events the filter skips, so evicting those later is not reported as a gap.
+      covered = feed.replaySince(covered).events.at(-1)?.id ?? covered;
+      batch = events;
+      next = 0;
+
+      if (events.length === 0) {
+        live = true;
+        // Nothing can be published between the empty replay above and this line, so none is missed.
+        // If the stream has just closed, `onClose` unsubscribes at once.
+        stream.onClose(feed.onEvent(filter, published => void stream.event(serverFeedFrame(published))));
+      }
+    }
+  };
+
+  ctx.res.on('drain', replay);
+  replay();
 }

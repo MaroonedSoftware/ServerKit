@@ -104,26 +104,26 @@ plus `@hapi/bourne`, `inflation`, `injectkit`, `luxon`, `qs`, `rate-limiter-flex
 
 ### SSE
 
-| Export                                     | Kind                  | Shape                                                              | Notes                                                                         |
-| ------------------------------------------ | --------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
-| `openSseStream`                            | function              | `(ctx: SseContext, options?: SseStreamOptions) => SseStream`       | Sets `status`/`respond` for Koa, calls `hijack` for Fastify, then owns `res`. |
-| `SseStream`                                | interface             | `write`, `event`, `comment`, `onClose`, `close`, `readonly closed` | Writes after close are no-ops.                                                |
-| `SseStreamOptions`                         | interface             | `{ heartbeatMs?, maxBufferedBytes?, headers?, signal? }`           | Pass the server's lifecycle signal as `signal`.                               |
-| `SseContext`                               | interface             | `{ status?, respond?, res: SseResponse, hijack?() }`               | Structural; a Koa ctx or `{ res: reply.raw, hijack }` both fit.               |
-| `SseResponse`                              | interface             | Raw response sink, including `writableLength`                      | —                                                                             |
-| `SseFrame` / `frameEvent` / `frameComment` | interface / functions | Frame shape and serialisers                                        | —                                                                             |
-| `resolveLastEventId`                       | function              | `(header: string, queryLastEventId: unknown) => number`            | —                                                                             |
-| `firstQueryValue`                          | function              | `(value: unknown) => string \| undefined`                          | —                                                                             |
-| `DEFAULT_SSE_HEARTBEAT_MS`                 | constant              | `15_000`                                                           | `0` disables.                                                                 |
-| `DEFAULT_SSE_MAX_BUFFERED_BYTES`           | constant              | `1_000_000`                                                        | Past this, the client is dropped and reconnects with `Last-Event-ID`.         |
+| Export                                     | Kind                  | Shape                                                              | Notes                                                                                                                                               |
+| ------------------------------------------ | --------------------- | ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `openSseStream`                            | function              | `(ctx: SseContext, options?: SseStreamOptions) => SseStream`       | Sets `status`/`respond` for Koa, calls `hijack` for Fastify, then owns `res`.                                                                       |
+| `SseStream`                                | interface             | `write`, `event`, `comment`, `onClose`, `close`, `readonly closed` | Writes after close are no-ops. `write` / `event` return `false` when the socket is full; wait for `res`'s `drain` before sending more of a backlog. |
+| `SseStreamOptions`                         | interface             | `{ heartbeatMs?, maxBufferedBytes?, headers?, signal? }`           | Pass the server's lifecycle signal as `signal`.                                                                                                     |
+| `SseContext`                               | interface             | `{ status?, respond?, res: SseResponse, hijack?() }`               | Structural; a Koa ctx or `{ res: reply.raw, hijack }` both fit.                                                                                     |
+| `SseResponse`                              | interface             | Raw response sink, including `writableLength`                      | —                                                                                                                                                   |
+| `SseFrame` / `frameEvent` / `frameComment` | interface / functions | Frame shape and serialisers                                        | Safe with user text: splits at CR, LF and CRLF, strips them from `id` / `event`.                                                                    |
+| `resolveLastEventId`                       | function              | `(header: string, queryLastEventId: unknown) => number`            | —                                                                                                                                                   |
+| `firstQueryValue`                          | function              | `(value: unknown) => string \| undefined`                          | —                                                                                                                                                   |
+| `DEFAULT_SSE_HEARTBEAT_MS`                 | constant              | `15_000`                                                           | `0` disables.                                                                                                                                       |
+| `DEFAULT_SSE_MAX_BUFFERED_BYTES`           | constant              | `1_000_000`                                                        | A client with more than this unread is dropped, and reconnects with `Last-Event-ID`. The frame being written does not count.                        |
 
 ### `./serverfeed`
 
-| Export                      | Kind      | Shape                                                                            | Notes                                                               |
-| --------------------------- | --------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `handleServerFeed`          | function  | `(ctx: ServerFeedContext, feed: ServerFeed, options?: SseStreamOptions) => void` | Replays from `Last-Event-ID`, then streams live events until close. |
-| `ServerFeedContext`         | interface | `extends SseContext` with `query: Record<string, unknown>` and `get(header)`     | Structural; each adapter builds one from its request.               |
-| `serverFeedFilterFromQuery` | function  | `(query: Record<string, unknown>) => ServerFeedFilter`                           | `?source=a,b&kind=progress&level=warn&correlationId=…`.             |
+| Export                      | Kind      | Shape                                                                            | Notes                                                                                    |
+| --------------------------- | --------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `handleServerFeed`          | function  | `(ctx: ServerFeedContext, feed: ServerFeed, options?: SseStreamOptions) => void` | Replays from `Last-Event-ID` at the client's pace, then streams live events until close. |
+| `ServerFeedContext`         | interface | `extends SseContext` with `query: Record<string, unknown>` and `get(header)`     | Structural; each adapter builds one from its request.                                    |
+| `serverFeedFilterFromQuery` | function  | `(query: Record<string, unknown>) => ServerFeedFilter`                           | `?source=a,b&kind=progress&level=warn&correlationId=…`.                                  |
 
 ## Canonical usage
 
@@ -186,6 +186,12 @@ if (assertBodyExpectation({ length, chunked, type, is: types => typeis(req, type
   the timestamp separately.
 - **`openSseStream` sets `ctx.status`/`ctx.respond` unconditionally** (they are harmless extra
   properties on a non-Koa context) and calls `hijack` exactly once before any write.
+- **`handleServerFeed` subscribes only once the client has caught up.** The replay pauses when the
+  socket is full and resumes on `drain`, reading later events from the bus's buffer. Do not go back
+  to writing the backlog in one loop: nothing flushes during it, so a large one always passed
+  `maxBufferedBytes` and dropped the client, on every reconnect.
+- **An event that cannot be JSON-encoded is sent with that field as `{ unserializable: true }`.**
+  This covers circular references and BigInts on the feed only. `SseStream.event` itself still throws.
 
 ## Working inside this package
 

@@ -79,7 +79,9 @@ The SSE transport points the same way: it lives in `servercore` and the adapters
 | `ServerFeedLogger` | class | `new ServerFeedLogger(inner: Logger, feed: ServerFeed, minBusLevel: ServerFeedLevel = 'warn')` | Extends `Logger`. Delegates every call to `inner`, mirrors qualifying ones. |
 
 Mirrored events are published as `feed.log(level, 'log', message, { params })` — note the hard-coded
-source `'log'`. `trace` is **never** mirrored, regardless of `minBusLevel`.
+source `'log'`. `trace` is **never** mirrored, regardless of `minBusLevel`. Params go on the bus as
+they are: keep live objects such as a request out of log params, since the bus holds them in memory
+and the SSE feed sends what it can encode to every client.
 
 ## Canonical usage
 

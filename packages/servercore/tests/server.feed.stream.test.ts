@@ -1,4 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect } from 'vitest';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { ServerFeed } from '@maroonedsoftware/serverfeed';
 import { handleServerFeed, serverFeedFilterFromQuery, type ServerFeedContext } from '../src/serverfeed/server.feed.stream.js';
 import { fakeRes, fakeSseCtx, type FakeRes } from './sse.response.fake.js';
@@ -111,5 +113,156 @@ describe('handleServerFeed', () => {
     handleServerFeed({ ...fakeCtx(res), hijack: () => order.push('hijack') }, bus, { heartbeatMs: 0 });
 
     expect(order).toEqual(['hijack', 'writeHead']);
+  });
+});
+
+/** The bus event ids in a run of frames, in the order they were sent. */
+const idsOf = (written: readonly string[]) => written.flatMap(chunk => chunk.match(/^id: (\d+)/)?.[1] ?? []).map(Number);
+
+describe('handleServerFeed replay to a slow client', () => {
+  it('waits for the socket to drain, then goes on from where it stopped', () => {
+    const bus = new ServerFeed();
+    for (let i = 1; i <= 3; i++) bus.status('render', 'a', `m${i}`);
+    const res = fakeRes();
+    res.blocked = true;
+    handleServerFeed(fakeCtx(res), bus, { heartbeatMs: 0 });
+    expect(idsOf(res.written)).toEqual([1]);
+
+    res.emit('drain');
+    expect(idsOf(res.written)).toEqual([1, 2]);
+
+    res.blocked = false;
+    res.emit('drain');
+    expect(idsOf(res.written)).toEqual([1, 2, 3]);
+  });
+
+  it('sends events published during the replay once, in order, then goes live', () => {
+    const bus = new ServerFeed();
+    for (let i = 1; i <= 2; i++) bus.status('render', 'a', `m${i}`);
+    const res = fakeRes();
+    res.blocked = true;
+    handleServerFeed(fakeCtx(res), bus, { heartbeatMs: 0 });
+    bus.status('render', 'a', 'm3');
+    expect(idsOf(res.written)).toEqual([1]);
+
+    res.blocked = false;
+    res.emit('drain');
+    expect(idsOf(res.written)).toEqual([1, 2, 3]);
+
+    bus.status('render', 'a', 'm4');
+    res.emit('drain'); // a later drain must not replay or subscribe again
+    bus.status('render', 'a', 'm5');
+    expect(idsOf(res.written)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('sends a resync when events were evicted before the client could be sent them', () => {
+    const bus = new ServerFeed({ bufferSize: 2 });
+    bus.status('render', 'a', 'm1');
+    const res = fakeRes();
+    res.blocked = true;
+    handleServerFeed(fakeCtx(res), bus, { heartbeatMs: 0 });
+    for (let i = 2; i <= 5; i++) bus.status('render', 'a', `m${i}`); // retains ids 4..5
+
+    res.blocked = false;
+    res.emit('drain');
+    expect(res.written[1]).toBe('event: resync\ndata: {}\n\n');
+    expect(idsOf(res.written)).toEqual([1, 4, 5]);
+  });
+
+  it('does not call the eviction of events it had already skipped a gap', () => {
+    const bus = new ServerFeed({ bufferSize: 3 });
+    bus.status('render', 'a', 'm1');
+    bus.status('llm', 'b', 'other');
+    bus.status('llm', 'b', 'other');
+    const res = fakeRes();
+    res.blocked = true;
+    handleServerFeed(fakeCtx(res, { source: 'render' }), bus, { heartbeatMs: 0 });
+    for (let i = 4; i <= 6; i++) bus.status('render', 'a', `m${i}`); // retains ids 4..6
+
+    res.blocked = false;
+    res.emit('drain');
+    expect(res.written.some(chunk => chunk.includes('resync'))).toBe(false);
+    expect(idsOf(res.written)).toEqual([1, 4, 5, 6]);
+  });
+
+  it('never subscribes a client that disconnects during the replay', () => {
+    const bus = new ServerFeed();
+    bus.status('render', 'a', 'm1');
+    const res = fakeRes();
+    res.blocked = true;
+    handleServerFeed(fakeCtx(res), bus, { heartbeatMs: 0 });
+    res.emit('close');
+    res.emit('drain');
+
+    bus.status('render', 'a', 'm2');
+    expect(idsOf(res.written)).toEqual([1]);
+  });
+});
+
+describe('handleServerFeed with an event that cannot be JSON-encoded', () => {
+  const circular: Record<string, unknown> = {};
+  circular.self = circular;
+
+  it.each([
+    ['a circular reference', circular],
+    ['a BigInt', { size: 1n }],
+  ])('replays %s as a placeholder, keeps the rest of the event, and still goes live', (_name, data) => {
+    const bus = new ServerFeed();
+    bus.status('render', 'a', 'before');
+    bus.log('warn', 'log', 'oops', data);
+    const res = fakeRes();
+    handleServerFeed(fakeCtx(res), bus, { heartbeatMs: 0 });
+
+    bus.log('warn', 'log', 'oops again', data);
+    bus.status('render', 'a', 'after');
+
+    const sent = res.written.map(chunk => JSON.parse(chunk.split('data: ')[1] ?? '') as Record<string, unknown>);
+    expect(sent.map(event => event.message)).toEqual(['before', 'oops', 'oops again', 'after']);
+    expect(sent[1]).toMatchObject({ id: 2, level: 'warn', data: { unserializable: true } });
+    expect(sent[2]).toMatchObject({ id: 3, level: 'warn', data: { unserializable: true } });
+  });
+});
+
+describe('handleServerFeed over a real socket', () => {
+  let server: http.Server | undefined;
+  afterEach(() => {
+    server?.closeAllConnections();
+    server?.close();
+    server = undefined;
+  });
+
+  /** Connects a client and resolves with the event ids it read, once `last` has arrived. */
+  const readUntil = async (bus: ServerFeed, last: number): Promise<number[]> => {
+    server = http.createServer((req, res) => handleServerFeed({ res, query: {}, get: () => '' }, bus, { heartbeatMs: 0 }));
+    await new Promise<void>(resolve => server?.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    return new Promise((resolve, reject) => {
+      http
+        .get({ port, host: '127.0.0.1' }, response => {
+          let text = '';
+          response.setEncoding('utf8');
+          response.on('data', (chunk: string) => {
+            text += chunk;
+            if (text.endsWith('\n\n') && text.includes(`\nid: ${last}\n`))
+              resolve([...text.matchAll(/^id: (\d+)$/gm)].map(match => Number(match[1])));
+          });
+          response.on('error', reject);
+          response.on('end', () => reject(new Error('stream ended early')));
+        })
+        .on('error', reject);
+    });
+  };
+
+  it('delivers a backlog larger than maxBufferedBytes in full', async () => {
+    const bus = new ServerFeed();
+    for (let i = 0; i < 1000; i++) bus.status('render', 'a', 'x'.repeat(3000));
+    expect(await readUntil(bus, 1000)).toEqual(Array.from({ length: 1000 }, (_, i) => i + 1));
+  });
+
+  it('delivers one event larger than maxBufferedBytes', async () => {
+    const bus = new ServerFeed();
+    bus.status('render', 'a', 'x'.repeat(3_000_000));
+    bus.status('render', 'a', 'next');
+    expect(await readUntil(bus, 2)).toEqual([1, 2]);
   });
 });
