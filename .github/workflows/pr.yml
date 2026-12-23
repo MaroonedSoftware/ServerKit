@@ -1,6 +1,9 @@
 name: Pull Request
 on:
   pull_request:
+  # The deploy job starts this for the release pull request. GitHub does not run `pull_request`
+  # workflows for one opened with GITHUB_TOKEN, so it would otherwise have no checks.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -8,4 +11,5 @@ permissions:
 jobs:
   pull-request:
     uses: ./.github/workflows/build.yml
-    secrets: inherit
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}

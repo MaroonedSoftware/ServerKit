@@ -10,6 +10,7 @@ permissions:
   id-token: write # Required for OIDC
   contents: write
   pull-requests: write
+  actions: write # Required to start the checks on the release pull request
 
 jobs:
   deploy:
@@ -18,26 +19,34 @@ jobs:
     steps:
       - name: Retrieve build cache
         id: cache
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ./*
           key: build-cache-${{ github.sha }}
           fail-on-cache-miss: true
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 26
 
       - name: Create and publish versions
         id: changesets
-        uses: changesets/action@v1
+        uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d # v1.9.0
         with:
           commit: 'chore: update versions'
           title: 'chore: update versions'
           publish: pnpm publish -r --access public --no-git-checks
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # GitHub does not run `pull_request` workflows for a pull request opened with GITHUB_TOKEN, so
+      # start them by hand. The runs report under the same check names.
+      - name: Run checks on the release pull request
+        if: steps.changesets.outputs.pullRequestNumber != ''
+        run: gh workflow run pr.yml --repo "$GITHUB_REPOSITORY" --ref "changeset-release/$GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

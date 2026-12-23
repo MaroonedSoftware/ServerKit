@@ -12,17 +12,20 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  id-token: write # Required for OIDC
-  contents: write # to create release (changesets/action)
-  issues: write # to post issue comments (changesets/action)
-  pull-requests: write # to create pull request (changesets/action)
+  contents: read
 
 jobs:
   build:
     uses: ./.github/workflows/build.yml
-    secrets: inherit
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
+  # The only job that can write or publish. It needs no repository secret: npm trusts it through OIDC.
   deploy:
     needs: [build]
+    permissions:
+      id-token: write # Required for OIDC
+      contents: write # to create release (changesets/action)
+      pull-requests: write # to create pull request (changesets/action)
+      actions: write # to start the checks on that pull request
     uses: ./.github/workflows/deploy.yml
-    secrets: inherit
