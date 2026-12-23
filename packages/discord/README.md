@@ -282,17 +282,18 @@ await gateway.start();
 gateway.stop();
 ```
 
-`SocketLike` is the whole transport contract: `send(text)`, `close(code?, reason?)`, `onMessage(listener)`, and `onClose(listener)`. It has the same shape as `@maroonedsoftware/slack/socketmode`'s, so one implementation serves both. `connect` may answer with the socket or a promise of one.
+`SocketLike` is the whole transport contract: `send(text)`, `close(code?, reason?)`, `onMessage(listener)`, and `onClose(listener)`. `@maroonedsoftware/slack/socketmode` takes the same shape plus an optional `onPing`, so one implementation serves both. `connect` may answer with the socket or a promise of one.
 
 How it behaves:
 
 - **Hello** starts the heartbeat, with the first beat jittered, then sends **Identify**, or **Resume** when a session, a sequence, and a `resume_gateway_url` are held.
 - **Dispatch** records the sequence and hands every event to `onDispatch(event, data)`, `READY` and `RESUMED` included. `READY` sets `isReady` and `user`. A handler that throws or rejects is logged, and the client carries on.
 - A heartbeat that is never acknowledged means a **zombie** connection. The client closes it with 4000, which keeps the session, and resumes.
+- A connection that does not open within `connectTimeoutMs` (30s), or then does not send Hello within the same time, is dropped and retried.
 - **Reconnect** (op 7) resumes. **Invalid Session** (op 9) resumes when Discord says it can, and otherwise identifies afresh after 1–5 seconds.
-- **Close codes** 4004 and 4010–4014 are fatal: the client stops and calls `onError`. 4014 means the app requested a privileged intent (such as `MESSAGE_CONTENT`) that the Developer Portal has not enabled. 4007 and 4009 end the session, so the next connection identifies. Any other close resumes, with backoff from 1s doubling to 30s, reset by the next `READY` or `RESUMED`.
+- **Close codes** 4004 and 4010–4014 are fatal: the client stops and calls `onError`. 4014 means the app requested a privileged intent (such as `MESSAGE_CONTENT`) that the Developer Portal has not enabled. 4007 and 4009 end the session, so the next connection identifies. Any other close resumes, with backoff from 1s doubling to 30s, reset by the next `READY` or `RESUMED`. After five failed resumes in a row the client gives the session up and identifies on a fresh `gatewayUrl()`.
 - `start()` rejects if the first connection cannot be opened. Later reconnects retry instead.
-- `stop()` closes with 1000, which ends the session, cancels timers, and never reconnects.
+- `stop()` closes with 1000, which ends the session, and cancels any attempt in flight or pending. The client does not reconnect until you call `start()` again.
 
 Interactions arriving over the Gateway are acknowledged over REST, not in a response body: use `createInteractionResponse` or `deferInteraction`.
 

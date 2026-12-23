@@ -218,8 +218,8 @@ try {
 
 - **The compiler is incremental and disk-cached.** State lives in
   `<rootDir>/node_modules/.cache/pdsl`. The manifest is invalidated by a config hash that includes
-  the compiler version, so a version bump forces a full rebuild — but a hand-edited generated file
-  is not detected. Delete the cache directory when output looks stale.
+  the compiler version, so a version bump forces a full rebuild. A generated file that was deleted
+  or edited by hand is written again, so do not keep changes in one.
 - **`compile` throws a plain `Error`, not an `AggregateCompileError`, when no file matches
   `patterns`.** A typo'd glob is a different error class than a broken `.perm` file.
 - **A fixture must declare exactly one source** — `schemaFile` **or** inline `schema`. The Zod

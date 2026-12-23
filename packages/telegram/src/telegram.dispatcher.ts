@@ -112,7 +112,11 @@ export class TelegramDispatcher {
    */
   async dispatchUpdate(update: TelegramUpdate, options?: TelegramDispatchOptions): Promise<void> {
     if (options?.idempotency) {
-      await options.idempotency.deduplicate(telegramUpdateIdempotencyKey(update), () => this.route(update));
+      const key = telegramUpdateIdempotencyKey(update);
+      const outcome = await options.idempotency.deduplicate(key, () => this.route(update));
+      if (outcome.status === 'processed' && outcome.recordError) {
+        this.logger.warn('Telegram update was handled, but could not be recorded as handled', { key, error: outcome.recordError });
+      }
       return;
     }
     await this.route(update);

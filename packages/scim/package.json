@@ -98,8 +98,8 @@
     "@types/koa": "^3.0.3",
     "@types/luxon": "^3.7.5",
     "@types/supertest": "^7.2.1",
-    "fastify": "^5.12.1",
-    "koa": "^3.2.1",
+    "fastify": "^5.12.5",
+    "koa": "^3.3.1",
     "supertest": "^7.2.2"
   },
   "engines": {

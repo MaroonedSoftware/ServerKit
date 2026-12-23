@@ -272,7 +272,11 @@ http.post('/telegram/webhook', async ctx => {
 
 - `dispatchTelegram` routes a `/`-command message → `command`, a `callback_query` → `action` (and
   acknowledges it via `answerCallbackQuery` so handlers stay channel-agnostic), other messages →
-  `message`. Other update types stay on the native handler maps.
+  `message`. Other update types stay on the native handler maps. A failed acknowledgement is logged
+  and does not reject, so Telegram does not redeliver an update that was handled.
+- `dispatchTelegram` does not deduplicate. Telegram can still redeliver after a timeout, so wrap it
+  when a handler must not repeat: `store.deduplicate(telegramUpdateIdempotencyKey(update), () =>
+dispatchTelegram(router, client, update))`, with an `IdempotencyStore` from `@maroonedsoftware/cache`.
 - Replies go to the originating chat. Buttons render as an inline keyboard (`callback_data` = button
   id). `createTelegramNotifier(client, router.templates)` sends proactively; `reply.sendTemplate` /
   `reply.sendNative` pass extra `sendMessage` params (parse mode, etc.).

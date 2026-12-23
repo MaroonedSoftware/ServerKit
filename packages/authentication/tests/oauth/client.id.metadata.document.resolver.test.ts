@@ -56,6 +56,32 @@ describe('ClientIdMetadataDocumentResolver', () => {
     });
   });
 
+  it('fetches a failing document once, however often it is asked for', async () => {
+    fetchMock.mockImplementation(async () => new Response('nope', { status: 404 }));
+
+    for (let i = 0; i < 20; i++) {
+      await expect(makeResolver().resolve(CLIENT_ID)).rejects.toMatchObject({
+        code: 'invalid_client',
+        description: 'the client metadata document answered 404',
+      });
+    }
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares one fetch between concurrent requests, and starts afresh after a failure expires', async () => {
+    const resolver = makeResolver();
+    fetchMock.mockImplementationOnce(async () => new Response('nope', { status: 503 }));
+    const failed = await Promise.allSettled(Array.from({ length: 20 }, () => resolver.resolve(CLIENT_ID)));
+    expect(failed.every(result => result.status === 'rejected')).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    cache.store.clear();
+    const clients = await Promise.all(Array.from({ length: 20 }, () => resolver.resolve(CLIENT_ID)));
+    expect(new Set(clients.map(client => client.clientId))).toEqual(new Set([CLIENT_ID]));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('fetches without following redirects, asking for JSON, under a timeout', async () => {
     await makeResolver().resolve(CLIENT_ID);
 
@@ -115,6 +141,8 @@ describe('ClientIdMetadataDocumentResolver', () => {
       ['an IPv4 host', 'https://203.0.113.9/oauth/client'],
       ['an IPv6 host', 'https://[2001:db8::1]/oauth/client'],
       ['localhost', 'https://localhost/oauth/client'],
+      ['localhost with a trailing dot', 'https://localhost./oauth/client'],
+      ['a .localhost name with a trailing dot', 'https://app.localhost./oauth/client'],
       ['a .localhost name', 'https://app.localhost/oauth/client'],
       ['a non-normalised spelling', 'https://CLAUDE.ai/oauth/client'],
       ['a non-URL', 'claude-code'],
@@ -149,7 +177,9 @@ describe('ClientIdMetadataDocumentResolver', () => {
       fetchMock.mockResolvedValue(response);
 
       await expect(makeResolver().resolve(CLIENT_ID)).rejects.toMatchObject({ code: 'invalid_client' });
-      expect(cache.set).not.toHaveBeenCalled();
+      // Remembered as refused, briefly, and never as a client.
+      expect(cache.set).toHaveBeenCalledTimes(1);
+      expect(cache.set).toHaveBeenCalledWith(expect.stringMatching(/^oauth_cimd_failure_/), expect.any(String), Duration.fromObject({ seconds: 30 }));
     });
 
     it('that streams past the size limit with no content-length', async () => {
@@ -175,6 +205,7 @@ describe('ClientIdMetadataDocumentResolver', () => {
       fetchMock.mockRejectedValue(new TypeError('fetch failed: redirect mode is set to error'));
       await expect(makeResolver().resolve(CLIENT_ID)).rejects.toMatchObject({ code: 'invalid_client' });
 
+      cache = makeCache();
       fetchMock.mockRejectedValue(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
       await expect(makeResolver().resolve(CLIENT_ID)).rejects.toMatchObject({ code: 'invalid_client' });
     });

@@ -31,6 +31,7 @@ describe('PgBossJobRunner', () => {
     vi.spyOn(testJobInstance, 'run').mockResolvedValue(undefined);
 
     mockPgBoss = {
+      on: vi.fn(),
       start: vi.fn().mockResolvedValue(undefined),
       getQueue: vi.fn().mockResolvedValue(null),
       createQueue: vi.fn().mockResolvedValue(undefined),
@@ -1029,6 +1030,49 @@ describe('PgBossJobRunner', () => {
     });
   });
 
+  describe('pg-boss error events', () => {
+    // A real pg-boss, never connected: only its event wiring is exercised.
+    const unconnected = () => {
+      const pgboss = new PgBoss('postgres://nobody@127.0.0.1:1/none');
+      vi.spyOn(pgboss, 'start').mockResolvedValue(pgboss);
+      return pgboss;
+    };
+
+    it('logs an error pg-boss emits instead of letting it crash the process', async () => {
+      const pgboss = unconnected();
+      const dropped = new Error('Connection terminated unexpectedly');
+      expect(() => pgboss.emit('error', dropped)).toThrow(dropped); // what Node does with no listener
+
+      await new PgBossJobRunner(mockContainer, new PgBossJobRegistryMap(), pgboss, mockLogger).start();
+
+      expect(() => pgboss.emit('error', dropped)).not.toThrow();
+      expect(mockLogger.error).toHaveBeenCalledExactlyOnceWith(dropped);
+    });
+
+    it('is already listening while pg-boss starts', async () => {
+      const pgboss = unconnected();
+      const early = new Error('during start');
+      vi.mocked(pgboss.start).mockImplementation(async () => {
+        pgboss.emit('error', early);
+        return pgboss;
+      });
+
+      await new PgBossJobRunner(mockContainer, new PgBossJobRegistryMap(), pgboss, mockLogger).start();
+
+      expect(mockLogger.error).toHaveBeenCalledWith(early);
+    });
+
+    it('listens once however often the runner is restarted', async () => {
+      const pgboss = unconnected();
+      const restarted = new PgBossJobRunner(mockContainer, new PgBossJobRegistryMap(), pgboss, mockLogger);
+
+      await restarted.start();
+      await restarted.start();
+
+      expect(pgboss.listenerCount('error')).toBe(1);
+    });
+  });
+
   describe('dead-letter queues', () => {
     it('auto-creates a referenced dead-letter queue that does not yet exist, before the source queue', async () => {
       registrations.clear();
@@ -1070,6 +1114,98 @@ describe('PgBossJobRunner', () => {
 
       const dlqCreations = vi.mocked(mockPgBoss.createQueue).mock.calls.filter(call => call[0] === 'money.dead');
       expect(dlqCreations).toHaveLength(1);
+    });
+
+    describe('against a pg-boss that enforces its queue rules', () => {
+      let queues: Map<string, Record<string, unknown>>;
+
+      /** Applies the checks pg-boss makes: a dead-letter queue exists already, and is not the queue itself. */
+      const assertDeadLetter = (name: string, options: { deadLetter?: string } = {}) => {
+        if (options.deadLetter === name) throw new Error('deadLetter cannot be itself');
+        if (options.deadLetter && !queues.has(options.deadLetter)) throw new Error(`Queue ${options.deadLetter} does not exist`);
+      };
+
+      beforeEach(() => {
+        queues = new Map();
+        registrations.clear();
+        vi.mocked(mockPgBoss.getQueue).mockImplementation((async (name: string) => queues.get(name) ?? null) as never);
+        vi.mocked(mockPgBoss.createQueue).mockImplementation((async (name: string, options?: object) => {
+          if (queues.has(name)) throw new Error(`created ${name} twice`);
+          assertDeadLetter(name, options);
+          queues.set(name, { ...options });
+        }) as never);
+        vi.mocked(mockPgBoss.updateQueue).mockImplementation((async (name: string, options?: object) => {
+          assertDeadLetter(name, options);
+          queues.set(name, { ...queues.get(name), ...options });
+        }) as never);
+      });
+
+      const source = { job: TestJob, policy: { retryLimit: 5, deadLetter: 'webhook.dead' } };
+      const dead = { job: TestJob, policy: { retryLimit: 0, expiresIn: Duration.fromObject({ hours: 1 }) } };
+
+      it.each([
+        [
+          'after',
+          [
+            ['webhook.deliver', source],
+            ['webhook.dead', dead],
+          ],
+        ],
+        [
+          'before',
+          [
+            ['webhook.dead', dead],
+            ['webhook.deliver', source],
+          ],
+        ],
+      ] as const)('gives a dead-letter queue registered %s its source its own policy', async (_, entries) => {
+        entries.forEach(([name, registration]) => registrations.set(name, registration));
+
+        await runner.start();
+
+        expect(Object.fromEntries(queues)).toEqual({
+          'webhook.dead': { retryLimit: 0, expireInSeconds: 3600 },
+          'webhook.deliver': { retryLimit: 5, deadLetter: 'webhook.dead' },
+        });
+      });
+
+      it('starts when the default policy names a dead-letter queue that is itself registered', async () => {
+        runner.defaultQueuePolicy = { retryLimit: 3, deadLetter: 'all.dead' };
+        registrations.set('email.send', TestJob);
+        registrations.set('all.dead', { job: TestJob, policy: { retryLimit: 0 } });
+
+        await runner.start();
+
+        expect(Object.fromEntries(queues)).toEqual({
+          'all.dead': { retryLimit: 0 },
+          'email.send': { retryLimit: 3, deadLetter: 'all.dead' },
+        });
+      });
+
+      it('ensures a chain of dead-letter queues from the far end', async () => {
+        registrations.set('a', { job: TestJob, policy: { deadLetter: 'b' } });
+        registrations.set('b', { job: TestJob, policy: { deadLetter: 'c' } });
+
+        await runner.start();
+
+        expect([...queues]).toEqual([
+          ['c', {}],
+          ['b', { deadLetter: 'c' }],
+          ['a', { deadLetter: 'b' }],
+        ]);
+      });
+
+      it('applies both policies when two queues dead-letter into each other', async () => {
+        registrations.set('a', { job: TestJob, policy: { retryLimit: 1, deadLetter: 'b' } });
+        registrations.set('b', { job: TestJob, policy: { retryLimit: 2, deadLetter: 'a' } });
+
+        await runner.start();
+
+        expect(Object.fromEntries(queues)).toEqual({
+          a: { retryLimit: 1, deadLetter: 'b' },
+          b: { retryLimit: 2, deadLetter: 'a' },
+        });
+      });
     });
   });
 });

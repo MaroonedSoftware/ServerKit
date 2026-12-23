@@ -123,12 +123,34 @@ describe('AppConfigSourceDotenv', () => {
       expect(process.env.SHOULD_NOT_LEAK).toBeUndefined();
     });
 
-    it('should not override process.env (overrideProcessEnv defaults true)', async () => {
+    it('keeps a variable the process already had', async () => {
       process.env.SHOULD_LEAK = '1';
       writeFileSync(testFile, 'SHOULD_LEAK=2\n', 'utf8');
-      const source = new AppConfigSourceDotenv(testFile, { overrideProcessEnv: false });
-      await source.load();
+      await new AppConfigSourceDotenv(testFile).load();
       expect(process.env.SHOULD_LEAK).toBe('1');
+      await new AppConfigSourceDotenv(testFile, { overrideProcessEnv: false }).load();
+      expect(process.env.SHOULD_LEAK).toBe('1');
+    });
+
+    it('replaces a variable the process already had when overrideProcessEnv is set', async () => {
+      process.env.SHOULD_LEAK = '1';
+      writeFileSync(testFile, 'SHOULD_LEAK=2\n', 'utf8');
+      await new AppConfigSourceDotenv(testFile, { overrideProcessEnv: true }).load();
+      expect(process.env.SHOULD_LEAK).toBe('2');
+    });
+
+    it('updates a value an earlier load wrote, from the same file or a later one', async () => {
+      const source = new AppConfigSourceDotenv(testFile);
+      writeFileSync(testFile, 'EDITED=1\n', 'utf8');
+      await source.load();
+      writeFileSync(testFile, 'EDITED=2\n', 'utf8');
+      await source.load();
+      expect(process.env.EDITED).toBe('2');
+
+      const local = join(testDir, '.env.local');
+      writeFileSync(local, 'EDITED=3\n', 'utf8');
+      await new AppConfigSourceDotenv(local).load();
+      expect(process.env.EDITED).toBe('3');
     });
 
     it('should return a promise', async () => {

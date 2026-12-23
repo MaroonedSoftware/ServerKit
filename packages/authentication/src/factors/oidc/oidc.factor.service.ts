@@ -6,7 +6,7 @@ import { DateTime, Duration } from 'luxon';
 import * as openidClient from 'openid-client';
 import { CacheProvider } from '@maroonedsoftware/cache';
 import { EncryptionProvider } from '@maroonedsoftware/encryption';
-import { httpError } from '@maroonedsoftware/errors';
+import { httpError, unauthorizedError } from '@maroonedsoftware/errors';
 import { Logger } from '@maroonedsoftware/logger';
 import { PolicyService } from '@maroonedsoftware/policies';
 import { OidcProviderRegistry } from '../../providers/oidc.provider.js';
@@ -394,6 +394,7 @@ export class OidcFactorService {
    *
    * @throws HTTP 400 when the IdP returned an `error`, `state` is missing,
    *   `id_token` claims are missing, or the supplied `iss` does not match.
+   * @throws HTTP 401 (`WWW-Authenticate: Bearer error="invalid_factor"`) when the identity's factor is deactivated.
    * @throws HTTP 403 when the registered `'auth.factor.oidc.profile.allowed'` policy denies the profile,
    *   or when a `step-up` identity is not a factor of the stepping-up actor.
    * @throws HTTP 404 when the state record has expired or does not exist.
@@ -491,6 +492,10 @@ export class OidcFactorService {
         });
         throw httpError(403).withDetails({ provider: 'not linked to this account' });
       }
+      if (!existing.active) {
+        await this.auditAuthorizationFailed('no_active_factor', stored.provider, subject);
+        throw unauthorizedError('Bearer error="invalid_factor"');
+      }
       await this.audit.record({
         type: 'oidc.stepped_up',
         category: 'login',
@@ -521,6 +526,10 @@ export class OidcFactorService {
           data: { provider: stored.provider, subject, reason: 'subject_taken' },
         });
         throw httpError(409).withDetails({ provider: 'already linked to another account' });
+      }
+      if (!existing.active) {
+        await this.auditAuthorizationFailed('no_active_factor', stored.provider, subject);
+        throw unauthorizedError('Bearer error="invalid_factor"');
       }
 
       if (refreshToken) {

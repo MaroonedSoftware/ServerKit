@@ -1,4 +1,5 @@
 import type { McpContextBase } from './mcp.request.context.js';
+import type { McpHeaderAccessor } from './mcp.request.origin.js';
 
 /**
  * Server `instructions` for one MCP endpoint: fixed text, or a function of the
@@ -29,6 +30,14 @@ export interface McpDispatchOptions {
    * `initialize` request this call carries. Ignored for every other message.
    */
   instructions?: McpInstructions;
+  /**
+   * Reads a header of the HTTP request: `name => ctx.get(name)` on koa, `name =>
+   * request.headers[name]?.toString()` on fastify. `dispatch` sees only the JSON-RPC message, so it
+   * needs this to check `Host` and `Origin` (see
+   * {@link import('./mcp.config.js').McpConfig.allowedHosts}). `dispatchStateful` reads
+   * the request itself and ignores it.
+   */
+  getHeader?: McpHeaderAccessor;
 }
 
 /**

@@ -33,6 +33,42 @@ export function getByPath(root: unknown, path: string): unknown {
 }
 
 /**
+ * Whether `value` is a plain object: a literal, a parsed document, or a null-prototype record,
+ * rather than an array or a class instance.
+ *
+ * @param value - The value to check.
+ * @returns `true` for a plain object.
+ */
+export function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === null || Object.getPrototypeOf(prototype) === null;
+}
+
+/**
+ * Copies a config tree: plain objects and arrays are copied at every depth, and anything else
+ * (primitives, functions, class instances such as a Luxon `Duration`) is kept as it is.
+ *
+ * Not `structuredClone`, which throws on a function and strips a class instance's prototype,
+ * and a custom source may supply either.
+ *
+ * @param value - The value to copy.
+ * @returns The copy.
+ */
+export function cloneTree(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(cloneTree);
+  }
+  if (isPlainRecord(value)) {
+    // `fromEntries` defines each key, so an own `__proto__` key stays data rather than setting the prototype.
+    return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, cloneTree(child)]));
+  }
+  return value;
+}
+
+/**
  * Recursively compares two values for structural equality.
  *
  * Used to suppress no-op config-reload notifications: a secret re-fetched from a

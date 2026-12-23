@@ -2,6 +2,7 @@ import { existsSync, watch as fsWatch } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { AppConfigSource } from '../app.config.source.js';
+import { ServerkitError } from '@maroonedsoftware/errors';
 import { getByPath } from '../helpers.js';
 
 /**
@@ -55,9 +56,14 @@ export abstract class AppConfigSourceFile implements AppConfigSource {
    *
    * @returns A promise resolving to the parsed configuration object.
    * @throws {Error} If the file is missing and `ignoreMissingFile` is `false`, or if `parse` throws.
+   * @throws {ServerkitError} If the document is a bare scalar. Merging one would replace every
+   *   layer before it, and a half-written YAML file (`por`) parses to one.
    */
   async load(): Promise<Record<string, unknown>> {
     const document = await this.read();
+    if (typeof document !== 'object') {
+      throw new ServerkitError(`AppConfig file "${this.filePath}" must contain an object at the top level, not a single value`);
+    }
     this.cache = document;
     return document;
   }
@@ -80,7 +86,8 @@ export abstract class AppConfigSourceFile implements AppConfigSource {
   }
 
   /**
-   * Reads and parses the file (or returns `{}` for a tolerated-missing file).
+   * Reads and parses the file (or returns `{}` for a tolerated-missing file, or for one that
+   * parses to nothing, such as a YAML file holding only comments).
    *
    * @returns The parsed document.
    * @internal
@@ -91,7 +98,7 @@ export abstract class AppConfigSourceFile implements AppConfigSource {
     }
 
     const file = await readFile(this.filePath, { encoding: this.encoding });
-    return this.parse(file.toString());
+    return this.parse(file.toString()) ?? {};
   }
 
   /**

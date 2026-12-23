@@ -138,6 +138,12 @@ export class DiscordDispatcher {
       const idempotencyKey = discordInteractionIdempotencyKey(interaction);
       const outcome = await options.idempotency.deduplicate(idempotencyKey, () => handler.handle(interaction, context));
       if (outcome.status === 'processed') {
+        if (outcome.recordError) {
+          this.logger.warn('Discord interaction was handled, but could not be recorded as handled', {
+            key: idempotencyKey,
+            error: outcome.recordError,
+          });
+        }
         return outcome.result ?? undefined;
       }
       if (outcome.status === 'dropped') {

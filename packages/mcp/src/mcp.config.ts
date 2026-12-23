@@ -29,6 +29,12 @@ export const MCP_DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 export const MCP_DEFAULT_SESSION_IDLE_TIMEOUT_MS = 1_800_000;
 
 /**
+ * Default number of stateful sessions held at once, applied when
+ * {@link McpConfig.maxSessions} is unset.
+ */
+export const MCP_DEFAULT_MAX_SESSIONS = 1_000;
+
+/**
  * Configuration for the MCP package. Declared as an abstract `@Injectable()`
  * class so it doubles as a DI token (mirrors the `Logger` pattern in
  * `@maroonedsoftware/logger` and `DiscordConfig` in `@maroonedsoftware/discord`).
@@ -126,6 +132,44 @@ export interface McpConfig {
    * `initialize`, as the protocol has it.
    */
   sessionIdleTimeoutMs?: number;
+  /**
+   * Stateful mode only: how many sessions may be open at once. Defaults to
+   * {@link MCP_DEFAULT_MAX_SESSIONS} (1,000).
+   *
+   * At the limit, a new session replaces the longest-idle session of whichever
+   * subject holds the most, so one caller opening sessions in a loop closes its own
+   * and not other people's. A client whose session was closed starts a new one after
+   * the 404, as for an idle one. When no session can be closed, because those are all
+   * in use, the `initialize` is answered 503.
+   */
+  maxSessions?: number;
+  /**
+   * `Host` values the endpoint answers to. An entry with a port (`'localhost:3000'`)
+   * must match exactly; one without matches the hostname on any port. Anything else
+   * is answered 403, and an empty list allows nothing.
+   *
+   * When unset, any host is accepted, except on an endpoint serving a request with
+   * no authentication (see {@link McpConfig.allowUnauthenticated}): that one answers
+   * only to `localhost`, `*.localhost`, `127.0.0.0/8` and `[::1]`. A web page could
+   * otherwise reach it by DNS rebinding. List the name here to serve such an
+   * endpoint under another one, e.g. between containers.
+   *
+   * Behind a proxy this is compared with the `Host` the app receives.
+   *
+   * Stateless routes must pass `getHeader` to
+   * {@link import('./mcp.dispatcher.js').McpDispatcher.dispatch} for this to be checked.
+   */
+  allowedHosts?: string[];
+  /**
+   * `Origin` values accepted from browsers, e.g. `'https://app.example.com'`. Any
+   * other is answered 403. A request with no `Origin` is not from a browser page and
+   * is accepted. An empty list refuses every browser page.
+   *
+   * When unset, any origin is accepted, except on an endpoint serving a request with
+   * no authentication, which accepts only pages served from this machine. Checked
+   * under the same conditions as {@link McpConfig.allowedHosts}.
+   */
+  allowedOrigins?: string[];
 }
 
 @Injectable()

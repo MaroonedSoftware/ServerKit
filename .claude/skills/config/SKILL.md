@@ -28,16 +28,19 @@ If no sources specified, defaults to `json dotenv`.
 ## Examples
 
 Generate basic config with defaults (JSON + dotenv):
+
 ```
 /config
 ```
 
 Generate config with all sources:
+
 ```
 /config json yaml dotenv env gcp
 ```
 
 Generate config at specific path:
+
 ```
 /config json dotenv --file src/config/app.config.ts
 ```
@@ -127,9 +130,9 @@ When this skill is invoked:
 
 6. **Warn about the sharp edges in comments:**
    - A dotenv key lands at the top level under its own name. `PORT=8080` does not set `server.port`: reference it as `${env:PORT}`, or give `groupSeparator`
-   - The dotenv source copies `.env` into `process.env`, overwriting existing values unless `{ overrideProcessEnv: false }`
+   - The dotenv source copies `.env` into `process.env`, keeping variables the process already had unless `{ overrideProcessEnv: true }`
    - A missing file yields an empty layer unless `{ ignoreMissingFile: false }`
-   - `${env:KEY}` with the variable unset becomes an empty string, not an error
+   - `${env:KEY}` with the variable unset becomes an empty string, not an error, unless the resolver is `new AppConfigResolverEnv(undefined, { missing: 'throw' })`
 
 7. **Config file examples:**
    - If json source, add comment showing config.json structure

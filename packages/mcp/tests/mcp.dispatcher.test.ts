@@ -88,7 +88,7 @@ const welcomePrompt = () => {
   return { handler, seen };
 };
 
-const buildDispatcher = (mode: McpConfig['sessionMode'] = 'stateless', requestTimeoutMs?: number) => {
+const buildDispatcher = (mode: McpConfig['sessionMode'] = 'stateless', requestTimeoutMs?: number, overrides: Partial<McpConfig> = {}) => {
   const tools = new McpToolHandlerMap();
   const echo = echoTool();
   tools.set('echo', echo.handler);
@@ -101,11 +101,11 @@ const buildDispatcher = (mode: McpConfig['sessionMode'] = 'stateless', requestTi
   const prompts = new McpPromptHandlerMap();
   const prompt = welcomePrompt();
   prompts.set('welcome', prompt.handler);
-  const config: McpConfig = { serverName: 'test', version: '0.0.0', sessionMode: mode, requestTimeoutMs };
+  const config: McpConfig = { serverName: 'test', version: '0.0.0', sessionMode: mode, requestTimeoutMs, ...overrides };
   const logger = makeLogger();
   const factory = new McpServerFactory(tools, resources, prompts, config, logger);
   const registry = new McpSessionRegistry(factory, logger);
-  return { dispatcher: new McpDispatcher(factory, registry, config, logger), echo, slow, resource, prompt };
+  return { dispatcher: new McpDispatcher(factory, registry, config, logger), echo, slow, resource, prompt, logger };
 };
 
 const rpc = (id: number, method: string, params?: Record<string, unknown>): JSONRPCMessage => ({
@@ -255,5 +255,45 @@ describe('McpDispatcher (stateless)', () => {
     ]);
     expect(a).toMatchObject({ id: 4, result: { content: [{ type: 'text', text: 'echo:A' }] } });
     expect(b).toMatchObject({ id: 5, result: { content: [{ type: 'text', text: 'echo:B' }] } });
+  });
+});
+
+describe('McpDispatcher Host and Origin checks (stateless)', () => {
+  const list = rpc(1, 'tools/list');
+  const headers = (values: Record<string, string>) => ({ getHeader: (name: string) => values[name.toLowerCase()] });
+
+  it('refuses a disallowed origin with 403, before any handler runs', async () => {
+    const { dispatcher, echo } = buildDispatcher('stateless', undefined, { allowedOrigins: ['https://app.example.com'] });
+    const call = rpc(1, 'tools/call', { name: 'echo', arguments: { message: 'hi' } });
+    await expect(dispatcher.dispatch(call, makeContext(), headers({ host: 'x', origin: 'https://evil.example' }))).rejects.toMatchObject({
+      statusCode: 403,
+      internalDetails: { header: 'Origin' },
+    });
+    expect(echo.handler.handle).not.toHaveBeenCalled();
+    await expect(dispatcher.dispatch(call, makeContext(), headers({ host: 'x', origin: 'https://app.example.com' }))).resolves.toBeDefined();
+  });
+
+  it('throws rather than skip a check the config asks for when the route passes no getHeader', async () => {
+    const { dispatcher } = buildDispatcher('stateless', undefined, { allowedHosts: ['mcp.example.com'] });
+    await expect(dispatcher.dispatch(list, makeContext())).rejects.toThrow('getHeader');
+  });
+
+  it('refuses a rebound host on an unauthenticated endpoint by default', async () => {
+    const { dispatcher } = buildDispatcher('stateless', undefined, { allowUnauthenticated: true });
+    await expect(dispatcher.dispatch(list, makeContext(), headers({ host: 'evil.example:3000' }))).rejects.toMatchObject({ statusCode: 403 });
+    await expect(dispatcher.dispatch(list, makeContext(), headers({ host: 'localhost:3000' }))).resolves.toBeDefined();
+  });
+
+  it('warns once, and serves, when an unauthenticated route passes no getHeader', async () => {
+    const { dispatcher, logger } = buildDispatcher('stateless', undefined, { allowUnauthenticated: true });
+    await expect(dispatcher.dispatch(list, makeContext())).resolves.toBeDefined();
+    await dispatcher.dispatch(list, makeContext());
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks nothing on an authenticated endpoint with no lists', async () => {
+    const { dispatcher, logger } = buildDispatcher();
+    await expect(dispatcher.dispatch(list, makeContext(), headers({ host: 'x', origin: 'https://anywhere.example' }))).resolves.toBeDefined();
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 });

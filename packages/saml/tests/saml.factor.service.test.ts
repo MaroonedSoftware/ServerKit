@@ -494,6 +494,15 @@ describe('SamlFactorService', () => {
       });
     });
 
+    it.each(['sign-in', 'link', 'step-up'] as const)('refuses a deactivated factor on %s', async intent => {
+      const factor = await repo.repo.createFactor('actor-1', { provider: 'acme', subject: '00u1ada' });
+      factor.active = false;
+      const error = await refusal({}, { intent, actorId: 'actor-1' });
+      expect(error.statusCode).toBe(401);
+      expect(events.at(-1)).toMatchObject({ type: 'saml.authorization.failed', data: { reason: 'no_active_factor' } });
+      expect(repo.factors).toHaveLength(1);
+    });
+
     describe('step-up', () => {
       it('answers stepped-up for a factor of the actor, with a fresh AuthnInstant', async () => {
         await repo.repo.createFactor('actor-1', { provider: 'acme', subject: '00u1ada' });

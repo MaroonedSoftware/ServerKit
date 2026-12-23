@@ -187,6 +187,9 @@ messages[]`. `dispatchWhatsApp` walks all of it; a hand-rolled handler that read
   it unredacted.
 - **The `GET` handshake route cannot be signature-verified** — there is no body and no HMAC at that
   point. `verifyWhatsAppWebhook` compares `hub.verify_token`. Do not put `requireSignature` on it.
+- **A blank `appSecret` or `verifyToken` fails closed**, with reason `missing_app_secret` or
+  `missing_configured_verify_token`. `${env:NAME}` resolves to an empty string when the variable is unset,
+  so every webhook answering 401 usually means a missing variable, not a bad signature.
 - **`verifyWhatsAppWebhook` returns the challenge to echo**, as a bare string body. Wrapping it in
   JSON fails the handshake.
 - **Message and status idempotency use different key functions.** Using the message key for a status

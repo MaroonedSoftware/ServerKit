@@ -2,6 +2,7 @@ import { deepmergeCustom } from 'deepmerge-ts';
 import { AppConfigResolver } from './app.config.resolver.js';
 import { resolveValues } from './resolve.js';
 import { resolveReferences } from './references.js';
+import { cloneTree } from './helpers.js';
 
 /**
  * Deep-merge that keeps object merging but **replaces** arrays with the later source's value
@@ -15,6 +16,11 @@ const deepmerge = deepmergeCustom({ mergeArrays: false });
 /**
  * The core configuration pipeline: deep-merge source snapshots, resolve `${…}` references
  * through the resolvers, then (optionally) resolve intra-config `${ref:…}` references.
+ *
+ * The snapshots are never modified: the merge shares nested objects with them and both
+ * resolution passes write in place, so the passes run on copies. Without that, a `${…}`
+ * token resolved once would be gone from the snapshot, and no later reload could resolve it
+ * to a rotated secret or a changed value.
  *
  * Pure and stateless — it takes already-loaded source snapshots rather than loading them —
  * so it is shared by {@link import('./app.config.builder.js').AppConfigBuilder} (one-shot
@@ -33,13 +39,17 @@ export async function buildConfigObject(
 ): Promise<Record<string, unknown>> {
   // `deepmerge` with zero arguments returns `undefined`, which would crash every
   // downstream consumer; a misconfigured builder should still yield a usable empty object.
-  const merged = (snapshots.length === 0 ? {} : deepmerge(...snapshots)) as Record<string, unknown>;
+  const merged = cloneTree(snapshots.length === 0 ? {} : deepmerge(...snapshots)) as Record<string, unknown>;
 
   await resolveValues(merged, resolvers);
 
-  if (resolveRefs) {
-    resolveReferences(merged);
+  if (!resolveRefs) {
+    return merged;
   }
 
-  return merged;
+  // Copied again: a resolver may have placed an object it still holds (a source's cached
+  // secret), and the reference pass must not write into that either.
+  const resolved = cloneTree(merged) as Record<string, unknown>;
+  resolveReferences(resolved);
+  return resolved;
 }

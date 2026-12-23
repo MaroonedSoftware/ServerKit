@@ -1,7 +1,6 @@
 import { IncomingMessage } from 'node:http';
 import { Busboy, BusboyFileStream, BusboyHeaders } from '@fastify/busboy';
-import { Writable } from 'node:stream';
-import { httpError } from '@maroonedsoftware/errors';
+import { httpError, IsHttpError } from '@maroonedsoftware/errors';
 import { FileHandler, MultipartData, MultipartLimits } from './types.js';
 
 /**
@@ -48,12 +47,14 @@ export class BusboyWrapper extends Busboy {
   /** Whether busboy has finished parsing the request */
   private finished = false;
 
-  /** A null stream used to drain file streams when errors occur */
-  private readonly nullStream = new Writable({
-    write(_chunk, _encding, callback) {
-      setImmediate(callback);
-    },
-  });
+  /** File streams handed out so far, so an error can release every handler waiting on one */
+  private readonly fileStreams = new Set<BusboyFileStream>();
+
+  /** Bytes of field names and values collected so far */
+  private fieldsBytes = 0;
+
+  /** Cap on `fieldsBytes`. Busboy has no equivalent, so it is enforced here. */
+  private readonly maxFieldsBytes: number;
 
   /**
    * Creates a new BusboyWrapper instance. Listener wiring is deferred to `parse()`
@@ -64,8 +65,13 @@ export class BusboyWrapper extends Busboy {
    * @param limits - Optional limits configuration for parsing
    */
   constructor(req: IncomingMessage, limits?: MultipartLimits) {
-    super({ headers: req.headers as BusboyHeaders, limits });
+    const { fieldsSize, ...busboyLimits } = limits ?? {};
+    super({ headers: req.headers as BusboyHeaders, limits: busboyLimits });
     this.req = req;
+    this.maxFieldsBytes = fieldsSize ?? Infinity;
+    // Never removed: busboy can emit `'error'` again after the parse has settled,
+    // and an unhandled `'error'` event takes the process down.
+    this.on('error', () => {});
   }
 
   /**
@@ -77,8 +83,8 @@ export class BusboyWrapper extends Busboy {
    * @returns A promise that resolves to a Map of field names to their parsed data.
    *          If multiple values exist for a field name, they are stored as an array.
    *
-   * @throws {HttpError} 413 if the parts, files, fields, or per-file size limit is exceeded.
-   * @throws {HttpError} 400 if the client disconnects before the request body completes.
+   * @throws {HttpError} 413 if the parts, files, fields, total field size, or per-file size limit is exceeded.
+   * @throws {HttpError} 400 if the body is malformed, or the client disconnects before it completes.
    *
    * @example
    * ```typescript
@@ -101,7 +107,7 @@ export class BusboyWrapper extends Busboy {
       this.on('field', this.onField)
         .on('file', this.onFile)
         .on('finish', this.onEnd)
-        .on('error', this.onEnd)
+        .on('error', this.onMalformed)
         .on('partsLimit', this.onPartsLimit)
         .on('filesLimit', this.onFilesLimit)
         .on('fieldsLimit', this.onFieldsLimit);
@@ -131,6 +137,11 @@ export class BusboyWrapper extends Busboy {
    * Handler for parsed form fields.
    */
   private onField(name: string, value: string, nameTruncated: boolean, valueTruncated: boolean, encoding: string, mimeType: string) {
+    this.fieldsBytes += Buffer.byteLength(name) + Buffer.byteLength(value);
+    if (this.fieldsBytes > this.maxFieldsBytes) {
+      this.onEnd(httpError(413).withInternalDetails({ reason: 'Reached total field size limit' }));
+      return;
+    }
     this.setData(name, {
       value,
       nameTruncated,
@@ -144,10 +155,18 @@ export class BusboyWrapper extends Busboy {
    * Handler for parsed file uploads. Attaches a `'limit'` listener to each file
    * stream so that per-file size truncation surfaces as a 413 rejection instead
    * of being silently delivered to the user's handler as a partial file.
+   *
+   * Also attaches an `'error'` listener before the handler runs, and leaves it
+   * there. Busboy emits `'error'` on the file stream when the body ends inside a
+   * part, and a handler that has not attached its own yet (it awaits something
+   * first, or only calls `resume()`) would otherwise crash the process.
    */
   private onFile(fieldname: string, stream: BusboyFileStream, filename: string, encoding: string, mimeType: string) {
     this.setData(fieldname, { stream, filename, encoding, mimeType });
 
+    this.fileStreams.add(stream);
+    stream.once('close', () => this.fileStreams.delete(stream));
+    stream.on('error', this.onMalformed);
     stream.once('limit', () => {
       this.onEnd(
         httpError(413).withInternalDetails({
@@ -166,7 +185,6 @@ export class BusboyWrapper extends Busboy {
           this.tryResolve();
         })
         .catch(reason => {
-          stream.pipe(this.nullStream);
           this.onEnd(reason);
         });
     }
@@ -187,18 +205,31 @@ export class BusboyWrapper extends Busboy {
   /**
    * Handler called when parsing completes or an error occurs. On error, unpipes
    * the request from busboy so the rest of the body is not silently drained
-   * after the promise has already been rejected.
+   * after the promise has already been rejected, and destroys the open file
+   * streams: no more data will reach them, so a handler still piping one would
+   * otherwise wait forever holding its destination open.
    */
   private onEnd(err?: Error) {
     if (err) {
       this.req.unpipe(this);
       this.cleanup();
       this.reject(err);
+      for (const stream of this.fileStreams) stream.destroy(err);
+      this.fileStreams.clear();
     } else {
       this.finished = true;
       this.tryResolve();
     }
   }
+
+  /**
+   * Handler for `'error'` from busboy or a file stream: the body is not valid
+   * multipart. An `HttpError` is this parse's own rejection coming back through
+   * the stream it destroyed, so it passes through unchanged.
+   */
+  private readonly onMalformed = (err: Error) => {
+    this.onEnd(IsHttpError(err) ? err : httpError(400).withCause(err).withInternalDetails({ reason: 'malformed multipart body' }));
+  };
 
   /**
    * Performs final cleanup and resolves the parse promise with collected fields.
@@ -255,7 +286,7 @@ export class BusboyWrapper extends Busboy {
     this.req.removeListener('close', this.onRequestClose);
     this.removeListener('field', this.onField);
     this.removeListener('file', this.onFile);
-    this.removeListener('error', this.onEnd);
+    this.removeListener('error', this.onMalformed);
     this.removeListener('partsLimit', this.onPartsLimit);
     this.removeListener('filesLimit', this.onFilesLimit);
     this.removeListener('fieldsLimit', this.onFieldsLimit);

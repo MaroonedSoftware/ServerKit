@@ -106,6 +106,45 @@ describe('telegram /comms adapter', () => {
     expect(answerCallbackQuery).toHaveBeenCalledWith({ callback_query_id: 'cq3' });
   });
 
+  describe('when the acknowledgement fails', () => {
+    const press = (data?: string) =>
+      ({
+        update_id: 6,
+        callback_query: { id: 'cq4', from: { id: 7 }, data, message: { message_id: 1, chat: { id: 42, type: 'private' }, date: 1 } },
+      }) as TelegramUpdate;
+
+    it('resolves after a handler that succeeded, so Telegram does not redeliver and run it again', async () => {
+      const router = new ChannelRouter();
+      const handler = vi.fn();
+      router.action('pay', handler);
+      const { client, answerCallbackQuery } = makeClient();
+      answerCallbackQuery.mockRejectedValue(new Error('query is too old'));
+
+      await expect(dispatchTelegram(router, client, press('pay'))).resolves.toBeUndefined();
+
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(answerCallbackQuery).toHaveBeenCalledTimes(1);
+    });
+
+    it("rejects with the handler's own error, not the acknowledgement's", async () => {
+      const router = new ChannelRouter();
+      router.action('pay', async () => {
+        throw new Error('handler failed');
+      });
+      const { client, answerCallbackQuery } = makeClient();
+      answerCallbackQuery.mockRejectedValue(new Error('query is too old'));
+
+      await expect(dispatchTelegram(router, client, press('pay'))).rejects.toThrow('handler failed');
+    });
+
+    it('resolves when there was nothing to route', async () => {
+      const { client, answerCallbackQuery } = makeClient();
+      answerCallbackQuery.mockRejectedValue(new Error('query is too old'));
+
+      await expect(dispatchTelegram(new ChannelRouter(), client, press())).resolves.toBeUndefined();
+    });
+  });
+
   it('ignores updates with no message or callback data', async () => {
     const router = new ChannelRouter();
     const handler = vi.fn();

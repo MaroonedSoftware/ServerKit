@@ -2,7 +2,7 @@ import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { registerCommands } from '../src/commander/register.js';
 import { defineCommand } from '../src/index.js';
-import type { CommandModule } from '../src/types.js';
+import type { CommandModule, OptionSpec } from '../src/types.js';
 import type { DiscoveredCommand } from '../src/index.js';
 import { createMockContext } from './helpers.js';
 
@@ -152,6 +152,74 @@ describe('registerCommands', () => {
     );
     await program.parseAsync(['hi'], { from: 'user' });
     expect(run.mock.calls[0]?.[0]).toMatchObject({ orgName: 'acme' });
+  });
+
+  describe('envVar fallback', () => {
+    /** Runs `go` with one option and returns the options its handler received. */
+    const runWith = async (option: OptionSpec, argv: string[] = []) => {
+      const run = vi.fn<CommandModule['run']>(async () => 0);
+      const program = buildProgram();
+      registerCommands(
+        program,
+        [{ path: ['go'], source: 'core', module: defineCommand({ description: 'go', options: [option], run }) }],
+        createMockContext(),
+      );
+      // Not inherited by a subcommand that already exists.
+      program.commands[0]!.exitOverride().configureOutput({ writeErr: () => {} });
+      await program.parseAsync(['go', ...argv], { from: 'user' });
+      return run.mock.calls[0]?.[0];
+    };
+
+    beforeEach(() => {
+      delete process.env['GO_X'];
+    });
+
+    const required: OptionSpec = { flags: '--x <x>', description: 'x', required: true, envVar: 'GO_X' };
+
+    it('satisfies a required option', async () => {
+      process.env['GO_X'] = 'from-env';
+      expect(await runWith(required)).toMatchObject({ x: 'from-env' });
+      expect(await runWith(required, ['--x', 'cli'])).toMatchObject({ x: 'cli' });
+    });
+
+    it.each([undefined, ''])('reports a required option when the variable is %j', async value => {
+      if (value !== undefined) process.env['GO_X'] = value;
+      await expect(runWith(required)).rejects.toMatchObject({
+        code: 'commander.missingMandatoryOptionValue',
+        message: "error: required option '--x <x>' not specified (or set GO_X)",
+      });
+    });
+
+    it('still reports a required option that has no envVar', async () => {
+      await expect(runWith({ flags: '--x <x>', description: 'x', required: true })).rejects.toMatchObject({
+        code: 'commander.missingMandatoryOptionValue',
+      });
+    });
+
+    it('wins over a default, and an explicit flag wins over both', async () => {
+      const option: OptionSpec = { flags: '--x <x>', description: 'x', default: 1, envVar: 'GO_X' };
+      expect(await runWith(option)).toMatchObject({ x: 1 });
+      process.env['GO_X'] = '5';
+      expect(await runWith(option)).toMatchObject({ x: '5' });
+      expect(await runWith(option, ['--x', '1'])).toMatchObject({ x: '1' });
+      process.env['GO_X'] = '';
+      expect(await runWith(option)).toMatchObject({ x: 1 });
+    });
+
+    it.each([
+      ['true', true],
+      ['1', true],
+      ['false', false],
+      ['FALSE', false],
+      ['0', false],
+      ['no', false],
+      ['off', false],
+    ])('reads %s as a boolean for a flag that takes no value', async (value, expected) => {
+      process.env['GO_X'] = value;
+      expect(await runWith({ flags: '--force', description: 'f', default: false, envVar: 'GO_X' })).toEqual({ force: expected });
+      expect(await runWith({ flags: '--force', description: 'f', envVar: 'GO_X' })).toEqual({ force: expected });
+      expect(await runWith({ flags: '--no-cache', description: 'c', envVar: 'GO_X' })).toEqual({ cache: !expected });
+    });
   });
 
   it('invokes the interactive hook only when the context is interactive', async () => {

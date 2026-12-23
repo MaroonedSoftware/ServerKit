@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dockerServicesUp } from '../src/integrations/docker/index.js';
-import { createMockContext, mockShellRun } from './helpers.js';
+import { createShell } from '../src/util/shell.js';
+import { createMockContext, createMockLogger, mockShellRun } from './helpers.js';
 
 describe('dockerServicesUp', () => {
   let dir: string;
@@ -110,5 +111,12 @@ describe('dockerServicesUp', () => {
     const result = await dockerServicesUp({ composeFile: absolute }).run(ctx);
     expect(result.ok).toBe(false);
     expect(result.message).toContain('no compose services running');
+  });
+
+  it('does not report the services started when docker is not installed', async () => {
+    const shell = createShell(dir, createMockLogger());
+    // The real shell, pointed at a command that does not exist.
+    const ctx = createMockContext({ repoRoot: dir, shell: { runStreaming: (_command, args) => shell.runStreaming('no-such-docker', args) } });
+    expect(await dockerServicesUp({ autoStart: true }).autoFix!(ctx)).toEqual({ ok: false, message: 'compose up exited 127' });
   });
 });

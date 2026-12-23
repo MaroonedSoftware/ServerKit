@@ -176,6 +176,37 @@ describe('openSseStream', () => {
     expect(res.destroyed).toBe(true);
     expect(stream.closed).toBe(true);
   });
+
+  it('does not count the frame being written against the ceiling', () => {
+    const res = fakeRes();
+    res.blocked = true;
+    const write = res.write.bind(res);
+    res.write = chunk => {
+      res.writableLength += chunk.length;
+      return write(chunk);
+    };
+    const stream = openSseStream(fakeSseCtx(res), { heartbeatMs: 0, maxBufferedBytes: 1_000 });
+
+    stream.event({ data: 'x'.repeat(5_000) }); // nothing was waiting: the client is keeping up
+    expect(res.destroyed).toBe(false);
+
+    stream.event({ data: 'y' }); // 5 KB is still unread
+    expect(res.destroyed).toBe(true);
+  });
+
+  it('reports from write and event whether the socket wants more', () => {
+    const res = fakeRes();
+    const stream = openSseStream(fakeSseCtx(res), { heartbeatMs: 0 });
+    expect(stream.event({ data: 'x' })).toBe(true);
+    expect(stream.write('raw\n\n')).toBe(true);
+
+    res.blocked = true;
+    expect(stream.event({ data: 'x' })).toBe(false);
+
+    res.blocked = false;
+    stream.close();
+    expect(stream.event({ data: 'x' })).toBe(false);
+  });
 });
 
 describe('openSseStream socket takeover seam', () => {

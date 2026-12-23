@@ -10,7 +10,7 @@ import {
 } from '@node-saml/node-saml';
 import { AuditRecorder, type FederatedEmailTrust, type FederatedFailureReason } from '@maroonedsoftware/authentication';
 import { CacheProvider } from '@maroonedsoftware/cache';
-import { httpError } from '@maroonedsoftware/errors';
+import { httpError, unauthorizedError } from '@maroonedsoftware/errors';
 import { PolicyService } from '@maroonedsoftware/policies';
 import { DEFAULT_SAML_NAME_ID_FORMAT, SamlProviderRegistry, type SamlProviderConfig } from './saml.provider.js';
 import { parseSamlCertificate } from './saml.certificate.js';
@@ -354,6 +354,10 @@ export class SamlFactorService {
         });
         throw httpError(403).withDetails({ provider: 'not linked to this account' });
       }
+      if (!existing.active) {
+        await this.auditAuthorizationFailed('no_active_factor', stored.provider, subject);
+        throw unauthorizedError('Bearer error="invalid_factor"');
+      }
       await this.audit.record({
         type: 'saml.stepped_up',
         category: 'login',
@@ -383,6 +387,10 @@ export class SamlFactorService {
           data: { provider: stored.provider, subject, reason: 'subject_taken' },
         });
         throw httpError(409).withDetails({ provider: 'already linked to another account' });
+      }
+      if (!existing.active) {
+        await this.auditAuthorizationFailed('no_active_factor', stored.provider, subject);
+        throw unauthorizedError('Bearer error="invalid_factor"');
       }
       if (profile.email && profile.email !== existing.email) {
         await this.repo.updateEmail(existing.id, profile.email);

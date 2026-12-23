@@ -15,7 +15,9 @@ export type ChallengeFailureReason =
    * The proof was presented under a delivery method the challenge was not
    * issued under — a code answering a magic link, or the reverse.
    */
-  | 'method_mismatch';
+  | 'method_mismatch'
+  /** The factor has had too many wrong codes across challenges, so this one was not checked. */
+  | 'rate_limited';
 
 /**
  * Email factor events.
@@ -36,6 +38,8 @@ export type EmailAuditEvent =
    * than merely refused. Alert on the rate.
    */
   | AuditEvent<'email.challenge.locked', { factorId?: string; attempts: number }>
+  /** A registration was abandoned after too many wrong codes: someone guessing at an address they cannot read. */
+  | AuditEvent<'email.registration.locked', { attempts: number }>
   | AuditEvent<'email.factor.created', { factorId: string }>
   | AuditEvent<'email.factor.deleted', { factorId: string }>;
 
@@ -45,6 +49,7 @@ export type PhoneAuditEvent =
   | AuditEvent<'phone.challenge.verified', { factorId: string }>
   | AuditEvent<'phone.challenge.failed', { factorId?: string; reason: ChallengeFailureReason }>
   | AuditEvent<'phone.challenge.locked', { factorId?: string; attempts: number }>
+  | AuditEvent<'phone.registration.locked', { attempts: number }>
   | AuditEvent<'phone.factor.created', { factorId: string }>
   | AuditEvent<'phone.factor.deleted', { factorId: string }>;
 

@@ -198,7 +198,7 @@ try {
   });
 } catch (err) {
   if (err instanceof WhatsAppError) {
-    // err.internalDetails.reason is 'missing_signature' | 'invalid_signature'
+    // err.internalDetails.reason is 'missing_app_secret' | 'missing_signature' | 'invalid_signature'
     throw httpError(401).withCause(err);
   }
   throw err;
@@ -206,6 +206,8 @@ try {
 ```
 
 Meta signs the raw body with `HMAC-SHA256(appSecret, rawBody)` and sends the hex digest as `X-Hub-Signature-256: sha256=<hex>`, compared here with `crypto.timingSafeEqual`. There is no timestamp in the scheme, so there is no replay window.
+
+A blank `appSecret` is refused with reason `missing_app_secret`, and a blank `verifyToken` fails the handshake with `missing_configured_verify_token`. An unset environment variable usually resolves to an empty string, and a signature made with an empty key is one anybody can compute.
 
 ### As a policy
 

@@ -158,6 +158,9 @@ export class SlackDispatcher {
         if (outcome.status === 'dropped') {
           this.logger.warn('Slack event dead-lettered after repeated failures', { key, attempts: outcome.attempts });
         }
+        if (outcome.status === 'processed' && outcome.recordError) {
+          this.logger.warn('Slack event was handled, but could not be recorded as handled', { key, error: outcome.recordError });
+        }
         return undefined;
       }
 

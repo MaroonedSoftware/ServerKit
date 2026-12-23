@@ -138,7 +138,8 @@ each namespace and constructs an `AuthorizationModel`.
 
 The compiler keeps a manifest under `<rootDir>/node_modules/.cache/pdsl/`
 and skips re-rendering namespaces whose source and visible-namespace set
-are unchanged. The cache invalidates automatically when the compiler
+are unchanged. A generated file that was deleted or edited since is written
+again, so the manifest never hides a missing file. The cache invalidates automatically when the compiler
 version bumps or when any of `output`, `permissionsImport`, or
 `prettier` change. Override the location with `"cacheDir": "..."` in
 `permissions.config.json`.

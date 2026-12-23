@@ -39,22 +39,22 @@ Runtime dependencies: `injectkit`, `luxon`. Optional peer: `ioredis`.
 
 ### `.` — core
 
-| Export                     | Kind           | Shape                                                                                                      | Notes                                                                                                      |
-| -------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `CacheProvider`            | abstract class | `@Injectable()`. `get`, `set`, `add`, `update`, `delete`, `take`, `setAdd`, `setRemove`, `setMembers`      | The DI token. Values are `string`.                                                                         |
-| `CacheProvider#get`        | method         | `(key: string) => Promise<string \| null>`                                                                 | `null` when missing or expired.                                                                            |
-| `CacheProvider#set`        | method         | `(key: string, value: string, ttl: Duration) => Promise<void>`                                             | TTL is **required**. Unconditional write.                                                                  |
-| `CacheProvider#add`        | method         | `(key: string, value: string, options?: { ttl?: Duration }) => Promise<boolean>`                           | **Atomic set-if-absent.** `true` when created, `false` when the key already existed. The lock primitive.   |
-| `CacheProvider#update`     | method         | `(key: string, value: string, ttl?: Duration) => Promise<void>`                                            | Overwrites an existing entry. Without `ttl`, preserves the original expiry.                                |
-| `CacheProvider#delete`     | method         | `(key: string) => Promise<string \| null>`                                                                 | Returns the key, or `null` if absent.                                                                      |
-| `CacheProvider#take`       | method         | `(key: string) => Promise<string \| null>`                                                                 | **Atomic get-and-delete.** Returns the value, or `null` if absent or already taken. The consume primitive. |
-| `CacheProvider#setAdd`     | method         | `(key: string, member: string, options?: { ttl?: Duration }) => Promise<boolean>`                          | **Atomic** set add. `true` when added. `ttl` extends the set's expiry, never shortens it.                  |
-| `CacheProvider#setRemove`  | method         | `(key: string, member: string) => Promise<boolean>`                                                        | **Atomic** set remove. `true` when the member was present. An emptied set is deleted.                      |
-| `CacheProvider#setMembers` | method         | `(key: string) => Promise<string[]>`                                                                       | Every member, unordered; `[]` when the set is absent.                                                      |
-| `IdempotencyStore`         | abstract class | `@Injectable()`. `deduplicate<T>(key, work, options?) => Promise<IdempotencyOutcome<T>>`                   | The DI token.                                                                                              |
-| `CacheIdempotencyStore`    | class          | `@Injectable({ deps: [CacheProvider] }) new CacheIdempotencyStore(cache: CacheProvider)`                   | The default implementation. Keys are namespaced `idempotency:`.                                            |
-| `IdempotencyOutcome<T>`    | type           | `{ status: 'processed'; result: T } \| { status: 'duplicate' } \| { status: 'dropped'; attempts: number }` | —                                                                                                          |
-| `IdempotencyOptions`       | interface      | `{ inFlightTtl?: Duration; retentionTtl?: Duration; maxAttempts?: number }`                                | Defaults: 5 minutes, 24 hours, 5.                                                                          |
+| Export                     | Kind           | Shape                                                                                                                             | Notes                                                                                                      |
+| -------------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `CacheProvider`            | abstract class | `@Injectable()`. `get`, `set`, `add`, `update`, `delete`, `take`, `setAdd`, `setRemove`, `setMembers`                             | The DI token. Values are `string`.                                                                         |
+| `CacheProvider#get`        | method         | `(key: string) => Promise<string \| null>`                                                                                        | `null` when missing or expired.                                                                            |
+| `CacheProvider#set`        | method         | `(key: string, value: string, ttl: Duration) => Promise<void>`                                                                    | TTL is **required**. Unconditional write.                                                                  |
+| `CacheProvider#add`        | method         | `(key: string, value: string, options?: { ttl?: Duration }) => Promise<boolean>`                                                  | **Atomic set-if-absent.** `true` when created, `false` when the key already existed. The lock primitive.   |
+| `CacheProvider#update`     | method         | `(key: string, value: string, ttl?: Duration) => Promise<void>`                                                                   | Overwrites an existing entry and never creates one. Without `ttl`, preserves the original expiry.          |
+| `CacheProvider#delete`     | method         | `(key: string) => Promise<string \| null>`                                                                                        | Returns the key, or `null` if absent.                                                                      |
+| `CacheProvider#take`       | method         | `(key: string) => Promise<string \| null>`                                                                                        | **Atomic get-and-delete.** Returns the value, or `null` if absent or already taken. The consume primitive. |
+| `CacheProvider#setAdd`     | method         | `(key: string, member: string, options?: { ttl?: Duration }) => Promise<boolean>`                                                 | **Atomic** set add. `true` when added. `ttl` extends the set's expiry, never shortens it.                  |
+| `CacheProvider#setRemove`  | method         | `(key: string, member: string) => Promise<boolean>`                                                                               | **Atomic** set remove. `true` when the member was present. An emptied set is deleted.                      |
+| `CacheProvider#setMembers` | method         | `(key: string) => Promise<string[]>`                                                                                              | Every member, unordered; `[]` when the set is absent.                                                      |
+| `IdempotencyStore`         | abstract class | `@Injectable()`. `deduplicate<T>(key, work, options?) => Promise<IdempotencyOutcome<T>>`                                          | The DI token.                                                                                              |
+| `CacheIdempotencyStore`    | class          | `@Injectable({ deps: [CacheProvider] }) new CacheIdempotencyStore(cache: CacheProvider)`                                          | The default implementation. Keys are namespaced `idempotency:`.                                            |
+| `IdempotencyOutcome<T>`    | type           | `{ status: 'processed'; result: T; recordError?: unknown } \| { status: 'duplicate' } \| { status: 'dropped'; attempts: number }` | —                                                                                                          |
+| `IdempotencyOptions`       | interface      | `{ inFlightTtl?: Duration; retentionTtl?: Duration; maxAttempts?: number }`                                                       | Defaults: 5 minutes, 24 hours, 5.                                                                          |
 
 ### `./ioredis`
 
@@ -125,6 +125,9 @@ ctx.status = 200; // ack in every case
 
 ## Gotchas
 
+- **`processed` with `recordError` is still a success.** The work ran, but the completed marker could not
+  be written after three tries. Ack it and log it: throwing would have the source redeliver and run the
+  work again. Only a redelivery that arrives after `inFlightTtl` can re-run it.
 - **`inFlightTtl` shorter than `work` allows double-processing.** If the claim expires while `work`
   is still running, a concurrent redelivery can re-claim the key and run `work` a second time. The
   5-minute default is not a guarantee — size it against your slowest handler.
@@ -133,8 +136,9 @@ ctx.status = 200; // ack in every case
   from "this was dead-lettered". If you need that, do not use this store.
 - **The completed marker is written with `set`, not `update`**, deliberately: it must land even if
   the in-flight claim already expired.
-- **`update()` without a `ttl` uses `KEEPTTL` combined with `XX`.** A key that has since expired is
-  not resurrected — the write silently does nothing. Do not use `update` to create.
+- **`update()` always uses `XX`, with or without a `ttl`.** A key that has since expired or been deleted
+  is not resurrected: the write silently does nothing. Do not use `update` to create, and keep to this in
+  a custom provider. `authentication` relies on it to keep revoked sessions revoked.
 - **Sub-second TTLs round up to 1 second** in the Redis backend. `Duration.fromMillis(50)` is a
   1-second TTL.
 - **There is no rate limiting in this package.** Older docs listed it here; it actually lives in
@@ -165,6 +169,8 @@ Invariants a change must not break:
   `errors` or `utilities` would be a real arrow in the graph, not a formality.
 - `setAdd()` and `setRemove()` must be atomic in every backend, and `setAdd()` must never shorten
   a set's expiry. `authentication`'s per-subject session index relies on both.
+- After `work` succeeds, no cache error may throw or release the claim. After it fails, the error thrown is
+  the one from `work`, and only this call's own claim (each has a unique value) may be released.
 - `add()` must be atomic in every backend. `CacheIdempotencyStore` is built entirely on that
   guarantee; a non-atomic implementation silently breaks de-duplication under concurrency.
 - `take()` must be atomic in every backend. Single-use consumes in `authentication` and `saml` rely

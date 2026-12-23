@@ -191,6 +191,41 @@ export class RecoveryOrchestrator {
     return channels;
   }
 
+  private async checkPolicy(
+    actor: TargetActor | undefined,
+    reason: RecoveryReason,
+    eligibleChannels: RecoveryEligibleChannel[],
+    channel?: RecoveryChannel,
+  ) {
+    return await this.policyService.check('auth.recovery.allowed', {
+      actor,
+      reason,
+      eligibleChannels,
+      ...(channel === undefined ? {} : { channel }),
+    });
+  }
+
+  /** Consult the policy at one step of the flow, recording and refusing a denial with a 403. */
+  private async assertAllowed(
+    actor: TargetActor | undefined,
+    reason: RecoveryReason,
+    eligibleChannels: RecoveryEligibleChannel[],
+    channel?: RecoveryChannel,
+  ) {
+    const policyResult = await this.checkPolicy(actor, reason, eligibleChannels, channel);
+    if (!isPolicyResultDenied(policyResult)) return;
+    await this.audit.record({
+      type: 'recovery.policy_denied',
+      category: 'recovery',
+      outcome: 'failure',
+      ...(actor === undefined ? {} : { actorId: actor.actorId }),
+      data: { reason, ...(policyResult.reason === undefined ? {} : { policyReason: policyResult.reason }) },
+    });
+    throw httpError(403)
+      .withDetails({ reason: policyResult.reason })
+      .withInternalDetails(policyResult.details ?? {});
+  }
+
   /**
    * Begin a recovery flow.
    *
@@ -204,24 +239,18 @@ export class RecoveryOrchestrator {
   async initiateRecovery<K extends string = string>(input: InitiateRecoveryInput<K>): Promise<InitiateRecoveryResult> {
     const actor = await this.resolveActor(input);
 
-    const eligibleChannels = actor ? await this.eligibleChannelsFor(actor, input.reason) : [];
+    let eligibleChannels = actor ? await this.eligibleChannelsFor(actor, input.reason) : [];
 
-    const policyResult = await this.policyService.check('auth.recovery.allowed', {
-      actor,
-      reason: input.reason,
-      eligibleChannels,
-    });
-    if (isPolicyResultDenied(policyResult)) {
-      await this.audit.record({
-        type: 'recovery.policy_denied',
-        category: 'recovery',
-        outcome: 'failure',
-        ...(actor === undefined ? {} : { actorId: actor.actorId }),
-        data: { reason: input.reason, ...(policyResult.reason === undefined ? {} : { policyReason: policyResult.reason }) },
-      });
-      throw httpError(403)
-        .withDetails({ reason: policyResult.reason })
-        .withInternalDetails(policyResult.details ?? {});
+    await this.assertAllowed(actor, input.reason, eligibleChannels);
+
+    // Offer only what the policy will accept, so a client does not send a code that cannot be used.
+    if (actor && input.reason === 'full_recovery') {
+      const accepted: RecoveryEligibleChannel[] = [];
+      for (const candidate of eligibleChannels) {
+        const result = await this.checkPolicy(actor, input.reason, eligibleChannels, candidate.channel);
+        if (!isPolicyResultDenied(result)) accepted.push(candidate);
+      }
+      eligibleChannels = accepted;
     }
 
     const challenge = await this.challengeService.issue({
@@ -284,6 +313,8 @@ export class RecoveryOrchestrator {
       throw httpError(400).withDetails({ channel: 'not eligible for this challenge' });
     }
 
+    await this.assertAllowed(challenge.actor, challenge.reason, challenge.eligibleChannels, request.channel);
+
     const { actorId } = challenge.actor;
 
     // Recorded before dispatch, and never carrying the code the response holds.
@@ -340,6 +371,7 @@ export class RecoveryOrchestrator {
    * Both are required so a sub-challenge issued against another account cannot be
    * redeemed here.
    *
+   * @throws HTTP 403 when the `'auth.recovery.allowed'` policy denies the proof's channel for this reason.
    * @throws HTTP 404 when the recovery challenge has expired or does not exist, or when an
    *   email proof carries an `issueMethod` the underlying channel challenge was not issued under.
    * @throws HTTP 400 when the proof's channel doesn't match the selected channel, when the
@@ -378,6 +410,9 @@ export class RecoveryOrchestrator {
         throw httpError(400).withDetails({ channelChallengeId: 'does not match the issued channel challenge' });
       }
     }
+
+    // Before the proof is checked, so a refused channel does not spend a code.
+    await this.assertAllowed(challenge.actor, challenge.reason, challenge.eligibleChannels, proof.channel);
 
     const verifiedVia: { channel: RecoveryChannel; methodId?: string } = await this.verifyProof(challenge.actor.actorId, proof);
 

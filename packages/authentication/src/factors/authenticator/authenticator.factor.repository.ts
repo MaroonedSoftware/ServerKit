@@ -31,6 +31,10 @@ export interface AuthenticatorFactorRepository extends FactorRepository<Authenti
    * **after** the one that matched, so a code cannot be presented twice. TOTP
    * factors derive their counter from the clock and never reach this method.
    *
+   * Only ever raise the stored value (`... AND counter < :counter`): two codes
+   * validated at once may arrive here out of order, and lowering the counter
+   * makes a used code valid again.
+   *
    * @param actorId  - The actor that owns the factor.
    * @param factorId - The factor record id.
    * @param counter  - The new counter value to store.

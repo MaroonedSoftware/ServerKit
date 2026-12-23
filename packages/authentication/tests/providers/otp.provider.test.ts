@@ -221,6 +221,19 @@ describe('OtpProvider', () => {
       expect(provider.validateWithCounter(code, secret, options)).toBe(Math.floor(1_740_000_000 / 30));
     });
 
+    it('never looks behind an hotp counter, whatever the window', () => {
+      const options = { type: 'hotp' as const, counter: 12, algorithm: 'sha1' as const, tokenLength: 6 };
+      const at = (counter: number) => provider.generate(secret, { ...options, counter });
+      expect([10, 11, 12, 13, 14, 15].map(counter => provider.validateWithCounter(at(counter), secret, options, 2))).toEqual([
+        undefined,
+        undefined,
+        12,
+        13,
+        14,
+        undefined,
+      ]);
+    });
+
     it('returns undefined for an invalid code', () => {
       const options = { type: 'hotp' as const, counter: 12, algorithm: 'sha1' as const, tokenLength: 6 };
       expect(provider.validateWithCounter('000000', secret, { ...options, counter: 900 })).toBeUndefined();

@@ -245,7 +245,8 @@ See [.claude/skills/koa-route](../../.claude/skills/koa-route) and
   `server.close()` open until the shutdown grace period force-closes it. Pass
   `builder.lifecycleSignal`.
 - **A slow SSE client is dropped, not throttled.** Past `maxBufferedBytes` (1 MB) the stream closes
-  and the client reconnects with `Last-Event-ID`. A single failed write is normal backpressure and
+  and the client reconnects with `Last-Event-ID`. The frame being written does not count, and
+  neither does a server feed's replay, which waits for the client. A single failed write is normal backpressure and
   is tolerated.
 - **`ServerKitServerBuilder` throws until `setup` has run.** It installs a no-op container
   placeholder at construction, so calling `setupMiddleware` first fails.

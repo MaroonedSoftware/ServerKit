@@ -102,19 +102,20 @@ credentials.
 
 ### `./gateway`
 
-| Export                               | Kind      | Shape                                                                                                                                                              | Notes                                             |
-| ------------------------------------ | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------- |
-| `GatewayClient`                      | class     | `new GatewayClient({ token, intents, gatewayUrl, connect, onDispatch, logger, onError?, backoff?, properties?, random? })`, `start()`, `stop()`, `isReady`, `user` | One shard, JSON, no compression.                  |
-| `Intents`                            | const     | `{ GUILDS, GUILD_MESSAGES, DIRECT_MESSAGES, MESSAGE_CONTENT }`                                                                                                     | Const object plus a type, like `InteractionType`. |
-| `SocketLike`                         | interface | `send(text)`, `close(code?, reason?)`, `onMessage(listener)`, `onClose(listener)`                                                                                  | Same shape as slack's `SocketLike`.               |
-| `SocketConnect`                      | type      | `(url) => SocketLike \| Promise<SocketLike>`                                                                                                                       | —                                                 |
-| `GatewayClientOptions`               | type      | —                                                                                                                                                                  | —                                                 |
-| `GatewayUser`                        | type      | The bot user from `READY`                                                                                                                                          | —                                                 |
-| `GatewayOpcode`                      | const     | The opcodes the client sends or handles                                                                                                                            | —                                                 |
-| `GATEWAY_FATAL_CLOSE_CODES`          | constant  | `4004, 4010–4014`                                                                                                                                                  | The client stops and calls `onError` on these.    |
-| `DISCORD_GATEWAY_VERSION`            | constant  | `10`                                                                                                                                                               | —                                                 |
-| `GATEWAY_DEFAULT_BACKOFF_INITIAL_MS` | constant  | `1_000`                                                                                                                                                            | —                                                 |
-| `GATEWAY_DEFAULT_BACKOFF_MAX_MS`     | constant  | `30_000`                                                                                                                                                           | —                                                 |
+| Export                               | Kind      | Shape                                                                                                                                                                                 | Notes                                             |
+| ------------------------------------ | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `GatewayClient`                      | class     | `new GatewayClient({ token, intents, gatewayUrl, connect, onDispatch, logger, onError?, backoff?, connectTimeoutMs?, properties?, random? })`, `start()`, `stop()`, `isReady`, `user` | One shard, JSON, no compression.                  |
+| `Intents`                            | const     | `{ GUILDS, GUILD_MESSAGES, DIRECT_MESSAGES, MESSAGE_CONTENT }`                                                                                                                        | Const object plus a type, like `InteractionType`. |
+| `SocketLike`                         | interface | `send(text)`, `close(code?, reason?)`, `onMessage(listener)`, `onClose(listener)`                                                                                                     | Slack's `SocketLike` without `onPing`.            |
+| `SocketConnect`                      | type      | `(url) => SocketLike \| Promise<SocketLike>`                                                                                                                                          | —                                                 |
+| `GatewayClientOptions`               | type      | —                                                                                                                                                                                     | —                                                 |
+| `GatewayUser`                        | type      | The bot user from `READY`                                                                                                                                                             | —                                                 |
+| `GatewayOpcode`                      | const     | The opcodes the client sends or handles                                                                                                                                               | —                                                 |
+| `GATEWAY_FATAL_CLOSE_CODES`          | constant  | `4004, 4010–4014`                                                                                                                                                                     | The client stops and calls `onError` on these.    |
+| `DISCORD_GATEWAY_VERSION`            | constant  | `10`                                                                                                                                                                                  | —                                                 |
+| `GATEWAY_DEFAULT_BACKOFF_INITIAL_MS` | constant  | `1_000`                                                                                                                                                                               | —                                                 |
+| `GATEWAY_DEFAULT_CONNECT_TIMEOUT_MS` | constant  | `30_000`                                                                                                                                                                              | To open, then again for Hello.                    |
+| `GATEWAY_DEFAULT_BACKOFF_MAX_MS`     | constant  | `30_000`                                                                                                                                                                              | —                                                 |
 
 ## Canonical usage
 
@@ -203,7 +204,8 @@ async handle(interaction, context) {
 - **`MESSAGE_CONTENT` is privileged.** Requesting it without enabling it in the Developer Portal
   closes the Gateway with 4014, which is fatal: the client stops and calls `onError`.
 - **`GatewayClient.stop()` ends the session** (it closes with 1000). Its own reconnects close with
-  4000 so the session stays resumable.
+  4000 so the session stays resumable. After five failed resumes in a row it identifies afresh, and
+  events from the gap are lost.
 - **The Gateway client is single-shard.** Past 2,500 guilds Discord closes with 4011 (fatal).
 - **`InteractionType` and `InteractionCallbackType` are const objects, not TS enums** (each exports
   both a value and a type of the same name). `isolatedModules`-friendly, but they do not behave like
@@ -230,6 +232,7 @@ src/
   client/discord.client.ts      DiscordClient, redactDiscordWebhookToken
   comms.ts                      Subpath entry — notifier, render, interactionReply, dispatchDiscord
   discord.socket.ts             SocketLike, SocketConnect
+  discord.socket.opener.ts      openSocket (internal: timeout and abort around connect)
   gateway/discord.gateway.client.ts  GatewayClient, GatewayOpcode, fatal close codes
   gateway/discord.gateway.intents.ts Intents
   gateway.ts                    Subpath entry — SocketLike, Intents, GatewayClient

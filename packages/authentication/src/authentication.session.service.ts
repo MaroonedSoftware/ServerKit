@@ -37,6 +37,13 @@ const REUSE_GRACE_POLL = Duration.fromObject({ milliseconds: 50 });
 const MAX_SUCCESSOR_CHAIN = 1000;
 
 /**
+ * How long a subject's revocation marker is kept. It only has to outlive a
+ * rotation that was in flight when the revocation ran; every other session is
+ * deleted by the revocation itself.
+ */
+const SUBJECT_REVOKED_TTL = Duration.fromObject({ hours: 1 });
+
+/**
  * Shape of the family blob earlier versions kept under
  * `auth_refresh_family_{familyId}`. Nothing writes it any more; theft revocation
  * still reads it so sessions tracked only there are revoked until the last of
@@ -255,6 +262,24 @@ export class AuthenticationSessionService {
     return `auth_refresh_family_revoked_${familyId}`;
   }
 
+  /**
+   * Names the last `revokeAllForSubject` for a subject. A session records the
+   * value current when it was created; see {@link revokedSince}.
+   */
+  private getSubjectRevokedKey(subject: string) {
+    return `auth_subject_revoked_${subject}`;
+  }
+
+  /**
+   * Whether every session of the subject has been revoked since `session`, or the
+   * session it was rotated from, was created. Compares markers rather than times,
+   * so a session created right after a revocation is never mistaken for one before it.
+   */
+  private async revokedSince(session: AuthenticationSession): Promise<boolean> {
+    const marker = await this.cache.get(this.getSubjectRevokedKey(session.subject));
+    return marker !== null && marker !== session.revocationMarker;
+  }
+
   private serializeSession(session: AuthenticationSession): string {
     return JSON.stringify({
       sessionToken: session.sessionToken,
@@ -273,6 +298,7 @@ export class AuthenticationSessionService {
       familyId: session.familyId,
       device: session.device,
       audience: session.audience,
+      revocationMarker: session.revocationMarker,
     });
   }
 
@@ -300,6 +326,7 @@ export class AuthenticationSessionService {
       // Absent on anything cached before this field existed. Those sessions were
       // all minted with the service default, which is what absent means.
       audience: session.audience,
+      ...(session.revocationMarker === undefined ? {} : { revocationMarker: session.revocationMarker }),
     };
   }
 
@@ -374,6 +401,10 @@ export class AuthenticationSessionService {
       await this.cache.delete(this.getSessionKey(oldSession.sessionToken));
       return;
     }
+    if (await this.revokedSince(oldSession)) {
+      await this.cache.delete(this.getSessionKey(oldSession.sessionToken));
+      return;
+    }
     // While the session was out of the cache a reader may have pruned its index
     // entry as dangling. Index it again now that it is back, after the write.
     await this.ensureSubjectSession(oldSession.subject, oldSession.sessionToken, remaining);
@@ -443,6 +474,7 @@ export class AuthenticationSessionService {
     const now = DateTime.utc();
     expiration ??= this.options.expiresIn;
     const normalisedDevice = normaliseSessionDevice(device);
+    const revocationMarker = await this.cache.get(this.getSubjectRevokedKey(subject));
 
     const session: AuthenticationSession = {
       sessionToken: sessionToken,
@@ -455,6 +487,7 @@ export class AuthenticationSessionService {
       familyId,
       ...(normalisedDevice === undefined ? {} : { device: normalisedDevice }),
       ...(audience === undefined ? {} : { audience }),
+      ...(revocationMarker === null ? {} : { revocationMarker }),
     };
 
     await this.cache.set(this.getSessionKey(sessionToken), this.serializeSession(session), expiration);
@@ -739,12 +772,17 @@ export class AuthenticationSessionService {
    * Use after any event that invalidates prior authentication — a password reset,
    * a full account recovery, an admin-forced logout — so tokens minted before the
    * event stop working. Each revocation fires `onSessionRevoked` with `reason`.
+   * A session being updated or rotated while this runs is revoked too: the update
+   * does not bring it back, and the rotation fails with a 401.
    *
    * @param subject - The subject identifier whose sessions should be revoked.
    * @param reason  - The reason surfaced to `onSessionRevoked`. Defaults to `'logout'`.
    * @returns The number of sessions that were revoked.
    */
   async revokeAllForSubject(subject: string, reason: SessionRevocationReason = 'logout'): Promise<number> {
+    // Before the index is read, so a rotation in flight either is listed or sees it.
+    await this.cache.set(this.getSubjectRevokedKey(subject), crypto.randomUUID(), SUBJECT_REVOKED_TTL);
+
     const tokens = await this.getSubjectSessions(subject);
     let revoked = 0;
     for (const token of tokens) {
@@ -857,7 +895,7 @@ export class AuthenticationSessionService {
    * @returns The new session and a fresh access/refresh token pair bound to it.
    * @throws 401 when the source session does not exist or has expired, another rotation of it
    *   already succeeded (concurrent rotations of one session succeed once), or
-   *   its family was revoked for theft while the rotation ran.
+   *   its family, or every session of its subject, was revoked while the rotation ran.
    */
   async rotateSession(
     sessionToken: string,
@@ -924,6 +962,8 @@ export class AuthenticationSessionService {
       ...(rotatedDevice === undefined ? {} : { device: rotatedDevice }),
       // A rotation must not widen where the session's tokens are accepted.
       ...(oldSession.audience === undefined ? {} : { audience: oldSession.audience }),
+      // The original's, not the current one, or a revocation in between would go unseen.
+      ...(oldSession.revocationMarker === undefined ? {} : { revocationMarker: oldSession.revocationMarker }),
     };
     if (factor) {
       this.upsertFactor(newSession.factors, factor);
@@ -971,8 +1011,17 @@ export class AuthenticationSessionService {
         await this.removeSubjectSession(oldSession.subject, newSessionToken);
         throw unauthorizedError('Bearer error="invalid_token"').withInternalDetails({ message: `family ${familyId} was revoked during rotation` });
       }
+
+      // The same ordering covers `revokeAllForSubject`: it writes its marker before it
+      // reads the index, so it either finds the new session there or is seen here.
+      if (await this.revokedSince(newSession)) {
+        revokedDuringRotation = true;
+        await this.cache.delete(this.getSessionKey(newSessionToken));
+        await this.removeSubjectSession(oldSession.subject, newSessionToken);
+        throw unauthorizedError('Bearer error="invalid_token"').withInternalDetails({ message: `sessions of ${oldSession.subject} were revoked` });
+      }
     } catch (error) {
-      // A revoked family keeps the link and does not get the old session back.
+      // A revoked session keeps the link and does not get the old session back.
       if (!revokedDuringRotation) {
         await this.releaseRotation(oldSession, raw, newSessionToken);
       }

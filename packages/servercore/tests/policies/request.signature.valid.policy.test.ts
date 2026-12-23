@@ -70,6 +70,17 @@ describe('DefaultSignaturePolicy', () => {
     expect(isPolicyResultDenied(result)).toBe(true);
   });
 
+  it.each(['', '   ', undefined])('fails closed when the secret is %j, however the request is signed', async secret => {
+    const body = Buffer.from('forged');
+    const signature = createHmac('sha256', secret ?? '')
+      .update(body)
+      .digest('hex');
+
+    const result = await evaluate(body, signature, { ...OPTIONS, secret: secret as string });
+
+    expect(result).toMatchObject({ allowed: false, reason: 'missing_secret' });
+  });
+
   it('works with sha512 / base64', async () => {
     const opts: SignatureOptions = { header: 'X-Signature-512', secret: 'my-secret', algorithm: 'sha512', digest: 'base64' };
     const body = Buffer.from('some payload');

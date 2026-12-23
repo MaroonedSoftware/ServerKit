@@ -5,7 +5,7 @@
  *
  * Text frames only (the client speaks JSON with no compression). There is no `onOpen`: the client
  * sends nothing until Discord's Hello arrives, and a transport error is expected to surface as a
- * close. Same shape as `@maroonedsoftware/slack/socketmode`'s `SocketLike`, so one implementation
+ * close. `@maroonedsoftware/slack/socketmode` takes the same shape plus an optional `onPing`, so one implementation
  * serves both.
  */
 export interface SocketLike {

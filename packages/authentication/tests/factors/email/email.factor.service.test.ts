@@ -12,6 +12,7 @@ const makeCacheProvider = () =>
     get: vi.fn().mockResolvedValue(null),
     set: vi.fn().mockResolvedValue(undefined),
     update: vi.fn().mockResolvedValue(undefined),
+    add: vi.fn().mockResolvedValue(true),
     delete: vi.fn().mockResolvedValue(null),
     take: vi.fn().mockResolvedValue(null),
   }) as unknown as CacheProvider;
@@ -23,6 +24,11 @@ const makeStatefulCache = (initial: Record<string, string> = {}) => {
     get: vi.fn(async (key: string) => store.get(key) ?? null),
     set: vi.fn(async (key: string, value: string) => {
       store.set(key, value);
+    }),
+    add: vi.fn(async (key: string, value: string) => {
+      if (store.has(key)) return false;
+      store.set(key, value);
+      return true;
     }),
     update: vi.fn(async (key: string, value: string) => {
       store.set(key, value);
@@ -513,7 +519,7 @@ describe('EmailFactorService', () => {
       expect(cache.delete).toHaveBeenCalledWith('email_factor_challenge_actor-1_factor-1_code');
     });
 
-    it('increments the attempt counter and persists it after a failed verification', async () => {
+    it('counts a failed verification against the challenge and the factor', async () => {
       const payload = makeChallengePayload({ verificationMethod: 'code' });
       const statefulCache = makeStatefulCache({ 'email_factor_challenge_chal-id-1': JSON.stringify(payload) });
       service = new EmailFactorService(makeOptions(), repo, otpProvider, statefulCache, policyService);
@@ -522,9 +528,9 @@ describe('EmailFactorService', () => {
 
       await expect(service.verifyEmailChallenge('chal-id-1', 'wrong')).rejects.toMatchObject({ statusCode: 400 });
 
-      expect(statefulCache.update).toHaveBeenCalledWith('email_factor_challenge_chal-id-1', expect.any(String));
-      const stored = await statefulCache.get('email_factor_challenge_chal-id-1');
-      expect(JSON.parse(stored!).attempts).toBe(1);
+      expect(await statefulCache.get('email_factor_attempts_chal-id-1_1')).toBe('1');
+      expect(await statefulCache.get('email_factor_attempts_actor-1_factor-1_1')).toBe('1');
+      await expect(service.hasPendingChallenge('chal-id-1')).resolves.toBe(true);
     });
 
     it('locks out the challenge after the attempt budget is exhausted', async () => {

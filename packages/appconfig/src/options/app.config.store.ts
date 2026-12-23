@@ -48,6 +48,10 @@ export interface AppConfigStoreParams<TRoot> {
  *   reload of **just that source**, then a rebuild. Wired automatically. A source that never
  *   fires (a no-op `watch`) simply never triggers this path.
  *
+ * Reloads run one at a time, in the order they were asked for, so two sources changing
+ * together cannot overwrite each other's update. Change signals that arrive for a source
+ * whose reload is still waiting are folded into it.
+ *
  * A failed rebuild leaves the current config and snapshots untouched and rethrows, so a
  * running process stays on its last-good values. Call {@link AppConfigStore.dispose} to
  * tear down source watchers.
@@ -63,6 +67,11 @@ export class AppConfigStore<TRoot = Record<string, unknown>> {
   private readonly logger?: Logger;
   private readonly listeners = new Set<AppConfigStoreListener<TRoot>>();
   private readonly watchDisposers: (() => void)[] = [];
+  /** Settles when the last reload asked for has finished; never rejects. */
+  private tail: Promise<void> = Promise.resolve();
+  /** Sources whose watch-triggered reload is waiting its turn. */
+  private readonly waiting = new Set<AppConfigSource>();
+  private disposed = false;
 
   /**
    * Creates a store. Prefer {@link import('../app.config.builder.js').AppConfigBuilder.buildStore}
@@ -81,7 +90,11 @@ export class AppConfigStore<TRoot = Record<string, unknown>> {
     for (const source of this.sources) {
       this.watchDisposers.push(
         source.watch(() => {
-          void this.reloadSource(source).catch(err => this.logger?.error('AppConfigStore: watch-triggered reload failed', err));
+          if (this.waiting.has(source)) {
+            return;
+          }
+          this.waiting.add(source);
+          void this.enqueue(() => this.reloadSource(source)).catch(err => this.logger?.error('AppConfigStore: watch-triggered reload failed', err));
         }),
       );
     }
@@ -107,19 +120,38 @@ export class AppConfigStore<TRoot = Record<string, unknown>> {
   }
 
   /**
+   * Runs `task` once every reload asked for before it has finished, whether or not those
+   * succeeded. Each reload starts from the snapshots the last one committed, so overlapping
+   * ones would drop each other's changes.
+   *
+   * @param task - The reload to run.
+   * @returns A promise that settles as `task` does.
+   * @internal
+   */
+  private enqueue(task: () => Promise<void>): Promise<void> {
+    const run = this.tail.then(task);
+    this.tail = run.catch(() => {});
+    return run;
+  }
+
+  /**
    * Rebuilds the config from **all** sources (re-loading each) and, on success, swaps it in
    * and notifies subscribers. The path for picking up rotated secrets.
    *
    * The new config is built fully before anything is swapped, so a failed rebuild leaves the
    * current config and snapshots untouched and the error is rethrown for the caller to log.
    *
+   * Waits for any reload already running, so do not await it from inside a source or resolver.
+   *
    * @returns A promise that resolves once the swap and notifications complete.
    * @throws Propagates any error thrown while building the new config.
    */
   async reload(): Promise<void> {
-    const loaded = await Promise.all(this.sources.map(source => source.load()));
-    const candidate = new Map<AppConfigSource, Record<string, unknown>>(this.sources.map((source, i) => [source, loaded[i]!]));
-    await this.rebuild(candidate);
+    await this.enqueue(async () => {
+      const loaded = await Promise.all(this.sources.map(source => source.load()));
+      const candidate = new Map<AppConfigSource, Record<string, unknown>>(this.sources.map((source, i) => [source, loaded[i]!]));
+      await this.rebuild(candidate);
+    });
   }
 
   /**
@@ -130,6 +162,11 @@ export class AppConfigStore<TRoot = Record<string, unknown>> {
    * @throws Propagates any error thrown while building the new config.
    */
   private async reloadSource(source: AppConfigSource): Promise<void> {
+    // Cleared before loading: a signal from here on may be about data this load misses.
+    this.waiting.delete(source);
+    if (this.disposed) {
+      return;
+    }
     const fresh = await source.load();
     const candidate = new Map(this.snapshots);
     candidate.set(source, fresh);
@@ -177,6 +214,7 @@ export class AppConfigStore<TRoot = Record<string, unknown>> {
    * Tears down every source watcher and clears subscribers. Call when shutting down.
    */
   dispose(): void {
+    this.disposed = true;
     for (const dispose of this.watchDisposers) {
       dispose();
     }

@@ -244,6 +244,28 @@ describe('WhatsAppDispatcher.dispatchWebhook', () => {
     expect(read.handle).toHaveBeenCalledOnce();
   });
 
+  it('acks a handled item that could not be recorded, logs it, and carries on with the batch', async () => {
+    const { dispatcher, messages, statuses, logger } = makeDispatcher();
+    const handler = { handle: vi.fn() };
+    messages.set('text', handler);
+    statuses.set('sent', handler);
+    const recordError = new Error('redis down');
+    const idempotency: IdempotencyStore = { deduplicate: async (_key, work) => ({ status: 'processed', result: await work(), recordError }) };
+
+    await dispatcher.dispatchWebhook(
+      webhook({
+        messages: [{ from: 'u', id: 'm1', timestamp: '1', type: 'text', text: { body: 'hello' } }],
+        statuses: [{ id: 's1', status: 'sent', timestamp: '1', recipient_id: 'u' }],
+      }),
+      { idempotency },
+    );
+
+    expect(handler.handle).toHaveBeenCalledTimes(2);
+    for (const key of ['whatsapp:message:m1', 'whatsapp:status:s1:sent']) {
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('could not be recorded'), { key, error: recordError });
+    }
+  });
+
   it('processes every redelivery when no idempotency store is supplied (behaviour unchanged)', async () => {
     const { dispatcher, messages } = makeDispatcher();
     const handler = { handle: vi.fn() };

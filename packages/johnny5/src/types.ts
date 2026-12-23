@@ -14,7 +14,11 @@ export interface OptionSpec {
   type?: OptionType;
   default?: string | number | boolean;
   required?: boolean;
-  /** Process env var to read the value from when the flag is not supplied on the CLI. */
+  /**
+   * Process env var to read the value from when the flag is not supplied on the CLI. It satisfies `required` and wins
+   * over `default`. An empty variable counts as not set. For a flag that takes no value, `false`, `0`, `no`, and `off`
+   * mean the flag was not passed, and anything else means it was.
+   */
   envVar?: string;
 }
 

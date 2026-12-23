@@ -1,6 +1,16 @@
 /** How many near names an unknown tool name is answered with. */
 export const MCP_CLOSEST_NAMES_LIMIT = 3;
 
+/**
+ * The longest tool name that is compared or quoted back. The protocol recommends at most
+ * 128 characters for a tool name, so a longer one is no near miss. Comparing costs time
+ * in proportion to the name's length for every registered tool, and the caller chooses it.
+ */
+const MAX_NAME_LENGTH = 128;
+
+/** A caller's tool name, cut to {@link MAX_NAME_LENGTH} so an error or log line stays short. */
+export const shortenMcpName = (name: string): string => (name.length > MAX_NAME_LENGTH ? `${name.slice(0, MAX_NAME_LENGTH)}…` : name);
+
 /** The edits (insert, delete, or substitute one character) that turn `a` into `b`. */
 const editDistance = (a: string, b: string): number => {
   let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
@@ -29,7 +39,8 @@ const wordsOf = (name: string): Set<string> =>
  * first and at most `limit`. A name qualifies when it shares an underscore-separated
  * word with `wanted` (`read_channels` and `list_channels`) or is a few edits from it
  * (`read_channel`): at most 2, or a third of the longer name. A name that is
- * neither is no help, so the answer may be empty.
+ * neither is no help, so the answer may be empty. It always is for a `wanted` longer
+ * than 128 characters.
  *
  * Ranked by edit distance less two per shared word, then alphabetically.
  *
@@ -40,6 +51,7 @@ const wordsOf = (name: string): Set<string> =>
  * ```
  */
 export const closestMcpNames = (wanted: string, names: Iterable<string>, limit = MCP_CLOSEST_NAMES_LIMIT): string[] => {
+  if (wanted.length > MAX_NAME_LENGTH) return [];
   const words = wordsOf(wanted);
   const lower = wanted.toLowerCase();
   return [...names]
@@ -57,9 +69,10 @@ export const closestMcpNames = (wanted: string, names: Iterable<string>, limit =
 /**
  * The text a call to an unregistered tool answers with: the name it asked for and
  * the {@link closestMcpNames} among `names`, so the model can retry with a real one.
+ * A name longer than 128 characters is cut.
  */
 export const unknownMcpToolMessage = (wanted: string, names: Iterable<string>): string => {
   const closest = closestMcpNames(wanted, names);
-  if (closest.length === 0) return `No tool named "${wanted}". List the tools to see which ones there are.`;
+  if (closest.length === 0) return `No tool named "${shortenMcpName(wanted)}". List the tools to see which ones there are.`;
   return `No tool named "${wanted}". The closest: ${closest.join(', ')}. Call one of those instead.`;
 };

@@ -353,7 +353,8 @@ console.log(formatTrace(result.trace));
 `CheckTrace` is a discriminated union — one variant per evaluator step
 (`direct`, `computed`, `tupleToUserset`, `union`, `intersection`,
 `exclusion`) plus three meta nodes (`cycle`, `maxDepth`, `cached`).
-Every node carries an `allowed` flag.
+Every node carries an `allowed` flag. An `exclusion` that denied because its
+subtracted side could not be decided also carries `inconclusive: true`.
 
 ### `InMemoryTupleRepository`
 

@@ -20,6 +20,12 @@ describe('verifyWhatsAppWebhook', () => {
     expect(challenge).toBe('1234567890');
   });
 
+  it.each(['', '   ', undefined])('fails closed when the configured token is %j, even if the request matches it', verifyToken => {
+    const input = { verifyToken: verifyToken as string, mode: 'subscribe', challenge: 'c' };
+    expectFailure(() => verifyWhatsAppWebhook({ ...input, token: verifyToken }), 'missing_configured_verify_token');
+    expectFailure(() => verifyWhatsAppWebhook({ ...input, token: undefined }), 'missing_configured_verify_token');
+  });
+
   it('rejects when the mode is not subscribe', () => {
     expectFailure(() => verifyWhatsAppWebhook({ verifyToken: VERIFY_TOKEN, mode: undefined, token: VERIFY_TOKEN, challenge: 'c' }), 'invalid_mode');
   });

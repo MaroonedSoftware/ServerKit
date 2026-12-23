@@ -160,6 +160,205 @@ describe('applyScimPatch', () => {
     });
   });
 
+  describe('remove with a value', () => {
+    const group = () => ({ displayName: 'g', members: [{ value: '1' }, { value: '2', display: 'Two' }, { value: '3' }] });
+
+    it('removes only the listed members, as Entra ID sends them', () => {
+      const out = applyScimPatch(group(), [{ op: 'Remove', path: 'members', value: [{ value: '2' }] }]);
+      expect(out).toEqual({ displayName: 'g', members: [{ value: '1' }, { value: '3' }] });
+    });
+
+    it.each([
+      ['several', [{ value: '1' }, { value: '3' }], ['2']],
+      ['a single object', { value: '1' }, ['2', '3']],
+      ['bare ids', ['1', '2'], ['3']],
+      ['an unlisted display alongside the id', [{ value: '1', display: 'Someone' }], ['2', '3']],
+      ['no value but another attribute', [{ display: 'Two' }], ['1', '3']],
+      ['a member the group does not have', [{ value: '9' }], ['1', '2', '3']],
+      ['nothing', [], ['1', '2', '3']],
+      ['an empty object', [{}], ['1', '2', '3']],
+    ])('handles %s', (_name, value, remaining) => {
+      const out = applyScimPatch(group(), [{ op: 'remove', path: 'members', value }]);
+      expect(out.members.map(m => m.value)).toEqual(remaining);
+    });
+
+    it('still clears the attribute without a value', () => {
+      expect(applyScimPatch(group(), [{ op: 'remove', path: 'members' }])).toEqual({ displayName: 'g' });
+    });
+  });
+
+  describe('schema URNs', () => {
+    const enterprise = 'urn:ietf:params:scim:schemas:extension:enterprise:2.0:User';
+    const user = () => ({ userName: 'a', [enterprise]: { department: 'old', manager: { value: 'm1' } } });
+
+    it('replaces an extension attribute', () => {
+      const out = applyScimPatch(user(), [{ op: 'replace', path: `${enterprise}:department`, value: 'new' }]);
+      expect(out).toEqual({ userName: 'a', [enterprise]: { department: 'new', manager: { value: 'm1' } } });
+    });
+
+    it('reaches a sub-attribute, whatever the case', () => {
+      const out = applyScimPatch(user(), [{ op: 'replace', path: `${enterprise.toUpperCase()}:Manager.Value`, value: 'm2' }]);
+      expect(out[enterprise]).toEqual({ department: 'old', manager: { value: 'm2' } });
+    });
+
+    it('creates the extension when it is missing', () => {
+      expect(applyScimPatch({ userName: 'a' }, [{ op: 'add', path: `${enterprise}:department`, value: 'new' }])).toEqual({
+        userName: 'a',
+        [enterprise]: { department: 'new' },
+      });
+    });
+
+    it('removes one attribute, or the whole extension', () => {
+      expect(applyScimPatch(user(), [{ op: 'remove', path: `${enterprise}:department` }])[enterprise]).toEqual({ manager: { value: 'm1' } });
+      expect(applyScimPatch(user(), [{ op: 'remove', path: enterprise }])).toEqual({ userName: 'a' });
+    });
+
+    it('treats a core URN as the resource itself', () => {
+      const path = 'urn:ietf:params:scim:schemas:core:2.0:User:name.familyName';
+      expect(applyScimPatch({ name: { givenName: 'B' } }, [{ op: 'replace', path, value: 'C' }])).toEqual({
+        name: { givenName: 'B', familyName: 'C' },
+      });
+    });
+
+    it('keeps the filter on a qualified path', () => {
+      const path = 'urn:ietf:params:scim:schemas:core:2.0:User:emails[type eq "work"].value';
+      expect(applyScimPatch({ emails: [{ type: 'work', value: 'o@x' }] }, [{ op: 'replace', path, value: 'n@x' }])).toEqual({
+        emails: [{ type: 'work', value: 'n@x' }],
+      });
+    });
+
+    it('handles an extension it has no schema for', () => {
+      const custom = 'urn:acme:params:scim:schemas:extension:hr:1.0:User';
+      expect(applyScimPatch({}, [{ op: 'add', path: `${custom}:Badge`, value: 7 }])).toEqual({ [custom]: { Badge: 7 } });
+    });
+
+    it('reads paths used as the keys of a pathless operation', () => {
+      const out = applyScimPatch({ ...user(), name: { givenName: 'B' } }, [
+        { op: 'replace', value: { [`${enterprise}:department`]: 'new', 'name.familyName': 'C', displayName: 'D' } },
+      ]);
+      expect(out).toEqual({
+        userName: 'a',
+        displayName: 'D',
+        name: { givenName: 'B', familyName: 'C' },
+        [enterprise]: { department: 'new', manager: { value: 'm1' } },
+      });
+    });
+  });
+
+  describe('attribute names and values', () => {
+    it.each([
+      ['path', { op: 'Replace', path: 'Active', value: false }],
+      ['string value', { op: 'Replace', path: 'active', value: 'False' }],
+      ['pathless key', { op: 'replace', value: { ACTIVE: 'false' } }],
+      ['core URN', { op: 'replace', path: 'urn:ietf:params:scim:schemas:core:2.0:User:Active', value: 'False' }],
+    ] as const)('deactivates a user through a differently cased %s', (_name, op) => {
+      expect(applyScimPatch({ active: true }, [op])).toEqual({ active: false });
+    });
+
+    it('stores a new attribute under its schema name', () => {
+      expect(applyScimPatch({}, [{ op: 'add', path: 'DisplayName', value: 'B' }])).toEqual({ displayName: 'B' });
+    });
+
+    it('leaves an attribute no schema describes as sent', () => {
+      expect(applyScimPatch({ custom: 1 }, [{ op: 'add', path: 'Custom', value: 'True' }])).toEqual({ custom: 1, Custom: 'True' });
+    });
+
+    it('matches filter strings by the caseExact rule of the attribute', () => {
+      const emails = [{ type: 'Work', value: 'o@x' }];
+      expect(applyScimPatch({ emails }, [{ op: 'replace', path: 'emails[Type eq "work"].value', value: 'n@x' }]).emails).toEqual([
+        { type: 'Work', value: 'n@x' },
+      ]);
+      const members = [{ value: 'aB' }, { value: 'Ab' }];
+      expect(applyScimPatch({ members }, [{ op: 'remove', path: 'members[value eq "aB"]' }]).members).toEqual([{ value: 'Ab' }]);
+    });
+
+    it('reads "True" as a boolean inside an element', () => {
+      const out = applyScimPatch({ emails: [] as unknown[] }, [{ op: 'add', path: 'emails', value: [{ value: 'a@x', primary: 'True' }] }]);
+      expect(out.emails).toEqual([{ value: 'a@x', primary: true }]);
+    });
+  });
+
+  describe('value paths that match nothing, or one sub-attribute', () => {
+    const path = 'emails[type eq "work"].value';
+
+    it.each([
+      ['no collection', {}, []],
+      ['no matching element', { emails: [{ type: 'home', value: 'h@x' }] }, [{ type: 'home', value: 'h@x' }]],
+    ])('add with %s creates the element the filter describes', (_name, resource, before) => {
+      const once = applyScimPatch(resource as Record<string, unknown>, [{ op: 'add', path, value: 'a@x' }]);
+      expect(once.emails).toEqual([...before, { type: 'work', value: 'a@x' }]);
+      // A repeated sync finds that element rather than adding another.
+      expect(applyScimPatch(once, [{ op: 'add', path, value: 'b@x' }]).emails).toEqual([...before, { type: 'work', value: 'b@x' }]);
+    });
+
+    it('add sets the sub-attribute it names', () => {
+      const out = applyScimPatch({} as Record<string, unknown>, [{ op: 'add', path: 'emails[type eq "work"].display', value: 'Work' }]);
+      expect(out.emails).toEqual([{ type: 'work', display: 'Work' }]);
+    });
+
+    it('remove drops only the sub-attribute it names', () => {
+      const out = applyScimPatch({ emails: [{ type: 'work', value: 'a@x', display: 'Work' }] }, [
+        { op: 'remove', path: 'emails[type eq "work"].display' },
+      ]);
+      expect(out.emails).toEqual([{ type: 'work', value: 'a@x' }]);
+    });
+  });
+
+  describe('hostile input', () => {
+    const invalid = (ops: unknown[], scimType: string) => {
+      expect(() => applyScimPatch({}, ops as never)).toThrow(expect.objectContaining({ statusCode: 400, scimType }));
+    };
+
+    it.each([
+      ['dots', 'a.'.repeat(500_000)],
+      ['bare dots', '.'.repeat(1_000_000)],
+      ['a dotted extension path', `urn:x:2.0:User:${'a.'.repeat(500_000)}`],
+      ['dots before a filter', `${'a.'.repeat(500_000)}b[type eq "x"]`],
+    ])('rejects a megabyte of %s promptly', (_name, path) => {
+      const started = performance.now();
+      invalid([{ op: 'add', path, value: 1 }], 'invalidPath');
+      expect(performance.now() - started).toBeLessThan(1000);
+    });
+
+    it.each([
+      ['repeated colons', `urn:${':'.repeat(1_000_000)}`],
+      ['repeated versions', `urn:${':2.0'.repeat(250_000)}`],
+      ['one long version', `urn:x:${'1'.repeat(1_000_000)}!`],
+    ])('splits a megabyte URN of %s in linear time', (_name, path) => {
+      const started = performance.now();
+      try {
+        applyScimPatch({}, [{ op: 'add', path, value: 1 }]);
+      } catch (error) {
+        expect(error).toMatchObject({ statusCode: 400 });
+      }
+      expect(performance.now() - started).toBeLessThan(1000);
+    });
+
+    it('applies tens of thousands of operations promptly', () => {
+      const ops = Array.from({ length: 25_000 }, (_, i) => ({ op: 'add' as const, path: `k${i}`, value: i }));
+      const started = performance.now();
+      expect(Object.keys(applyScimPatch({}, ops))).toHaveLength(25_000);
+      expect(performance.now() - started).toBeLessThan(2000);
+    });
+
+    it('rejects malformed operations with a 400', () => {
+      invalid([null], 'invalidSyntax');
+      invalid([{ op: 'add', path: 5, value: 1 }], 'invalidPath');
+      invalid([{ op: 'add', path: 'emails[type eq "x"].a.b', value: 1 }], 'invalidPath');
+    });
+  });
+
+  it('does not mutate the operations', () => {
+    const ops = [
+      { op: 'add' as const, path: 'emails', value: [{ value: 'a@x' }] },
+      { op: 'add' as const, path: 'emails', value: { value: 'b@x', primary: 'True' } },
+      { op: 'replace' as const, path: 'emails[value eq "a@x"].value', value: 'c@x' },
+    ];
+    const before = structuredClone(ops);
+    applyScimPatch({}, ops);
+    expect(ops).toEqual(before);
+  });
+
   it('applies multiple ops in order', () => {
     const out = applyScimPatch({ active: true }, [
       { op: 'add', path: 'displayName', value: 'Bob' },

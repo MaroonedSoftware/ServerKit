@@ -48,6 +48,14 @@ describe('RecoveryAllowedPolicy', () => {
     expect(result).toEqual({ allowed: true });
   });
 
+  it.each(['email', 'phone'] as const)('denies proving full_recovery with %s, even with a recovery code on file', async channel => {
+    const context = { actor, reason: 'full_recovery' as const, eligibleChannels: [email, phone, recoveryCode] };
+    expect(await evaluate({ ...context, channel })).toEqual({ allowed: false, reason: 'full_recovery_requires_recovery_code' });
+    expect((await evaluate({ ...context, channel, recoveryAdminApproved: true })).allowed).toBe(true);
+    expect((await evaluate({ ...context, channel: 'recoveryCode' })).allowed).toBe(true);
+    expect((await evaluate({ ...context, reason: 'password_reset', channel })).allowed).toBe(true);
+  });
+
   it('allows full_recovery when recoveryAdminApproved is true', async () => {
     const result = await evaluate({ actor, reason: 'full_recovery', eligibleChannels: [email], recoveryAdminApproved: true });
     expect(result).toEqual({ allowed: true });

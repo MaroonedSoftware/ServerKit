@@ -64,8 +64,9 @@ export interface SseStreamOptions {
   /** Heartbeat comment interval in ms; `0` disables. Default {@link DEFAULT_SSE_HEARTBEAT_MS}. */
   heartbeatMs?: number;
   /**
-   * Drop a client whose unflushed buffer grows past this many bytes.
-   * Default {@link DEFAULT_SSE_MAX_BUFFERED_BYTES}.
+   * Drop a client that is written to while more than this many bytes are still unflushed. Only
+   * what was already waiting counts, never the new frame, so one frame larger than the ceiling
+   * still reaches a client that is keeping up. Default {@link DEFAULT_SSE_MAX_BUFFERED_BYTES}.
    */
   maxBufferedBytes?: number;
   /** Extra response headers, merged over (and able to override) the SSE defaults. */
@@ -83,10 +84,15 @@ export interface SseStreamOptions {
 
 /** An open SSE stream. Writes are no-ops once the stream has closed. */
 export interface SseStream {
-  /** Write a pre-formatted frame verbatim. */
-  write(chunk: string): void;
-  /** Format and write one event frame. */
-  event(frame: SseFrame): void;
+  /**
+   * Write a pre-formatted frame verbatim.
+   *
+   * @returns `false` when the socket's buffer is full or the stream has closed. The frame is still
+   *   sent; a sender with a backlog should wait for the response's `drain` event before the next.
+   */
+  write(chunk: string): boolean;
+  /** Format and write one event frame. Returns what {@link SseStream.write} does. */
+  event(frame: SseFrame): boolean;
   /** Write a comment line (ignored by clients). */
   comment(text: string): void;
   /**
@@ -179,9 +185,15 @@ export function openSseStream(ctx: SseContext, options: SseStreamOptions = {}): 
   if (signal?.aborted) teardown(false);
   else signal?.addEventListener('abort', onAbort, { once: true });
 
-  const write = (chunk: string): void => {
-    if (closed) return;
-    if (!ctx.res.write(chunk) && (ctx.res.writableLength ?? 0) > maxBufferedBytes) teardown(true);
+  const write = (chunk: string): boolean => {
+    if (closed) return false;
+    // Measured before the write: a client is dropped for what it has not read, not for the size of
+    // the frame being sent. Counting that frame would drop every client on one large event, again
+    // on each reconnect, since none of them could get past it.
+    const waiting = ctx.res.writableLength ?? 0;
+    if (ctx.res.write(chunk)) return true;
+    if (waiting > maxBufferedBytes) teardown(true);
+    return false;
   };
 
   // Guarded on `closed`: an already-aborted signal tore the stream down above, and a heartbeat
@@ -191,7 +203,7 @@ export function openSseStream(ctx: SseContext, options: SseStreamOptions = {}): 
   return {
     write,
     event: frame => write(frameEvent(frame)),
-    comment: text => write(frameComment(text)),
+    comment: text => void write(frameComment(text)),
     onClose: listener => {
       if (closed) listener();
       else closeListeners.push(listener);

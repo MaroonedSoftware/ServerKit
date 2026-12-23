@@ -131,20 +131,22 @@ export class OtpProvider {
   /**
    * Validate an HOTP or TOTP one-time password.
    *
-   * Accepts codes within `±window` counter steps (HOTP) or time periods (TOTP) to
-   * account for clock drift or counter desync.
+   * TOTP accepts codes within `±window` time periods, for clock drift. HOTP accepts
+   * the current counter and up to `window` steps **ahead** of it, for codes the user
+   * generated and never submitted. It never looks behind: a counter below the stored
+   * one belongs to a code already used (RFC 4226 §7.2).
    *
    * @param otp     - The code submitted by the user.
    * @param secret  - Base32-encoded secret.
    * @param options - OTP options used when the code was generated.
-   * @param window  - Number of steps either side of the current counter/period to accept (default `1`).
+   * @param window  - Steps to accept: either side of the current period (TOTP), or ahead of the counter (HOTP). Default `1`.
    * @returns `true` when the OTP is valid, `false` otherwise.
    */
   validate(otp: string, secret: string, options: Partial<HotpOptions | TotpOptions>, window: number = 1) {
     const otpOptions = { ...defaultOtpOptions, ...options };
 
     if (isHotpOptions(otpOptions)) {
-      return this.validateHOTP(otp, secret, otpOptions, window) !== undefined;
+      return this.matchCounter(otp, secret, otpOptions, 0, window) !== undefined;
     } else if (isTotpOptions(otpOptions)) {
       return this.validateTOTP(otp, secret, otpOptions, window) !== undefined;
     }
@@ -161,21 +163,22 @@ export class OtpProvider {
    * @param otp     - The code submitted by the user.
    * @param secret  - Base32-encoded secret.
    * @param options - OTP options used when the code was generated.
-   * @param window  - Number of steps either side of the current counter/period to accept (default `1`).
+   * @param window  - Steps to accept: either side of the current period (TOTP), or ahead of the counter (HOTP). Default `1`.
    * @returns The matching counter (HOTP) or time step (TOTP), or `undefined` when the code is invalid.
    */
   validateWithCounter(otp: string, secret: string, options: Partial<HotpOptions | TotpOptions>, window: number = 1): number | undefined {
     const otpOptions = { ...defaultOtpOptions, ...options };
 
     if (isHotpOptions(otpOptions)) {
-      return this.validateHOTP(otp, secret, otpOptions, window);
+      return this.matchCounter(otp, secret, otpOptions, 0, window);
     } else if (isTotpOptions(otpOptions)) {
       return this.validateTOTP(otp, secret, otpOptions, window);
     }
     return undefined;
   }
 
-  private validateHOTP(otp: string, secret: string, options: HotpOptions, window: number = 1): number | undefined {
+  /** The counter `otp` was generated for, from `behind` steps before the current one to `ahead` steps after it. */
+  private matchCounter(otp: string, secret: string, options: HotpOptions, behind: number, ahead: number): number | undefined {
     const { tokenLength, algorithm, counter } = options;
 
     // Compare byte lengths, not character counts: `timingSafeEqual` throws a
@@ -191,9 +194,9 @@ export class OtpProvider {
       return crypto.timingSafeEqual(submitted, Buffer.from(generatedToken, 'utf8'));
     };
 
-    for (let i = 0; i <= window; ++i) {
-      if (check(counter - i)) return counter - i;
-      if (check(counter + i)) return counter + i;
+    for (let i = 0; i <= Math.max(behind, ahead); ++i) {
+      if (i <= behind && check(counter - i)) return counter - i;
+      if (i <= ahead && check(counter + i)) return counter + i;
     }
 
     return undefined;
@@ -203,7 +206,7 @@ export class OtpProvider {
     const { timestamp, periodSeconds } = options;
     const counter = Math.floor((timestamp?.toSeconds() ?? DateTime.utc().toSeconds()) / periodSeconds);
 
-    return this.validateHOTP(otp, secret, { ...options, type: 'hotp', counter }, window);
+    return this.matchCounter(otp, secret, { ...options, type: 'hotp', counter }, window, window);
   }
 
   /**

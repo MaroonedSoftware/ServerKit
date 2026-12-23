@@ -89,7 +89,7 @@ const greet = defineCommand({
 Key behaviours:
 
 - **`path`** registers the command in the CLI tree. `['db', 'migrate']` becomes `my-cli db migrate`; intermediate groups are created on demand.
-- **`envVar`** falls back to `process.env` when a flag isn't supplied on the command line.
+- **`envVar`** falls back to `process.env` when a flag isn't supplied on the command line. It satisfies `required` and wins over `default`; an empty variable counts as not set. For a flag that takes no value, `false`, `0`, `no` and `off` leave it off and anything else turns it on. Other values reach `run` as strings, as they do from the command line.
 - **`interactive`** runs after parsing only when stdin/stdout are TTYs — use it to prompt for missing options with `prompts` / `unwrap`.
 - **`passthrough: true`** forwards unknown options and extra positional args verbatim, useful for proxying through to a wrapped binary.
 - **Return value** — return a non-zero number from `run` to `process.exit(code)`. Throwing logs the error and exits 1.
@@ -117,16 +117,16 @@ const drop = defineCommand({
 
 Every command, check, and plugin hook receives the same `CliContext`:
 
-| Field             | Description                                                                                                                                                                         |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `paths.cwd`       | `process.cwd()` at startup.                                                                                                                                                         |
-| `paths.repoRoot`  | Nearest ancestor containing `pnpm-workspace.yaml`, else `cwd`.                                                                                                                      |
-| `logger`          | ANSI-coloured console logger (`info`/`warn`/`error`/`debug`/`success`). Override via `createCliApp({ logger })`.                                                                    |
-| `shell`           | `execa` wrapper bound to `repoRoot`; `run` returns the result promise, `runStreaming` inherits stdio and returns the exit code, `runDetached` spawns a detached background process. |
-| `daemons`         | Project-scoped manager for long-running detached processes. See [Background daemons](#background-daemons).                                                                          |
-| `config`          | An `AppConfig` instance. Defaults to one with only the dotenv provider attached; pass `config` to `createCliApp` for the full builder.                                              |
-| `env`             | `process.env`.                                                                                                                                                                      |
-| `isInteractive()` | True when both stdin and stdout are TTYs.                                                                                                                                           |
+| Field             | Description                                                                                                                                                                                                                                                           |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `paths.cwd`       | `process.cwd()` at startup.                                                                                                                                                                                                                                           |
+| `paths.repoRoot`  | Nearest ancestor containing `pnpm-workspace.yaml`, else `cwd`.                                                                                                                                                                                                        |
+| `logger`          | ANSI-coloured console logger (`info`/`warn`/`error`/`debug`/`success`). Override via `createCliApp({ logger })`.                                                                                                                                                      |
+| `shell`           | `execa` wrapper bound to `repoRoot`; `run` returns the result promise, `runStreaming` inherits stdio and returns the exit code (`127` when the command is missing, `128` + the signal number when it was killed), `runDetached` spawns a detached background process. |
+| `daemons`         | Project-scoped manager for long-running detached processes. See [Background daemons](#background-daemons).                                                                                                                                                            |
+| `config`          | An `AppConfig` instance. Defaults to one with only the dotenv provider attached; pass `config` to `createCliApp` for the full builder.                                                                                                                                |
+| `env`             | `process.env`.                                                                                                                                                                                                                                                        |
+| `isInteractive()` | True when both stdin and stdout are TTYs.                                                                                                                                                                                                                             |
 
 `buildContext` automatically loads `.env` and `apps/api/.env` from the workspace root into `process.env` before building `AppConfig`. Override the list via `BuildContextOptions.envFiles` if you call `buildContext` directly. Existing env vars are never overwritten; `$VAR` and `${VAR}` references inside unquoted/double-quoted values are expanded.
 

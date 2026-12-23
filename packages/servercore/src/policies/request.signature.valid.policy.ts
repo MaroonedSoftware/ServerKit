@@ -43,10 +43,11 @@ export type SignatureOptions = {
 };
 
 /**
- * Reasons {@link DefaultSignaturePolicy} denies with. The timestamp reasons occur only when
+ * Reasons {@link DefaultSignaturePolicy} denies with. `missing_secret` is a misconfiguration: the
+ * resolved options carry a blank `secret`. The timestamp reasons occur only when
  * {@link SignatureOptions.timestamp} is set.
  */
-export type SignatureFailureReason = 'missing_timestamp' | 'invalid_timestamp' | 'timestamp_out_of_window' | 'invalid_signature';
+export type SignatureFailureReason = 'missing_secret' | 'missing_timestamp' | 'invalid_timestamp' | 'timestamp_out_of_window' | 'invalid_signature';
 
 /**
  * Policy name under which {@link DefaultSignaturePolicy} is registered. Pass to
@@ -114,6 +115,11 @@ export class DefaultSignaturePolicy extends Policy<SignaturePolicyContext> {
   async evaluate(context: SignaturePolicyContext, envelope: PolicyEnvelope): Promise<PolicyResult> {
     const { rawBody, getHeader, options } = context;
     const { header, secret, algorithm, digest, prefix = '', timestamp: timestampOptions } = options;
+
+    // An HMAC under an empty key is one anybody can compute, so a blank secret verifies nothing.
+    if (!secret?.trim()) {
+      return this.deny('missing_secret' satisfies SignatureFailureReason, undefined, { message: 'No signature secret is configured', header });
+    }
 
     let timestamp: string | undefined;
     if (timestampOptions) {

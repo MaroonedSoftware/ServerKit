@@ -112,6 +112,12 @@ export interface MultipartLimits {
    */
   fieldSize?: number | undefined;
   /**
+   * Maximum total size in bytes of all field names and values together. Enforced by this
+   * package, not busboy; exceeding it rejects with a 413. Pass `Infinity` to disable.
+   * @default 10485760 (`MAX_FIELDS_SIZE`, 10 MB)
+   */
+  fieldsSize?: number | undefined;
+  /**
    * Maximum number of non-file fields.
    * @default Infinity (busboy) — not overridden by `MultipartBody`.
    */

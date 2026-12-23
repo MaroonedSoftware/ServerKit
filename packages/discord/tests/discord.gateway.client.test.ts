@@ -9,12 +9,14 @@ import { makeLogger } from './helpers.js';
 class FakeSocket implements SocketLike {
   readonly sent: Array<{ op: number; d: unknown }> = [];
   closed?: { code?: number; reason?: string };
+  failSends = false;
   private messageListener?: (text: string) => void;
   private closeListener?: (code?: number, reason?: string) => void;
 
   constructor(readonly url: string) {}
 
   send(text: string): void {
+    if (this.failSends) throw new Error('socket is not open');
     this.sent.push(JSON.parse(text) as { op: number; d: unknown });
   }
   close(code?: number, reason?: string): void {
@@ -38,6 +40,17 @@ class FakeSocket implements SocketLike {
     return this.sent.map(f => f.op);
   }
 }
+
+/** A promise the test settles by hand. */
+const deferred = <T>() => {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+};
 
 const INTERVAL = 40_000;
 const TOKEN = 'bot-secret-token';
@@ -300,5 +313,199 @@ describe('GatewayClient', () => {
 
     const everything = JSON.stringify(Object.values(logger).map(fn => (fn as ReturnType<typeof vi.fn>).mock.calls));
     expect(everything).not.toContain(TOKEN);
+  });
+
+  describe('stop and start while a connection is opening', () => {
+    it('ends up with one socket when stop and start land while gatewayUrl is pending', async () => {
+      const { client, sockets, gatewayUrl, connect } = setup();
+      const slow = deferred<string>();
+      gatewayUrl.mockReturnValueOnce(slow.promise);
+
+      const first = client.start();
+      client.stop();
+      await client.start();
+      slow.resolve('wss://stale.discord.gg');
+      await first;
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(connect).toHaveBeenCalledOnce();
+      expect(sockets[0]!.closed).toBeUndefined();
+    });
+
+    it('closes the socket of an abandoned start, and never identifies on it', async () => {
+      const { client, sockets, connect } = setup();
+      const stale = new FakeSocket('wss://stale');
+      const slow = deferred<FakeSocket>();
+      connect.mockReturnValueOnce(slow.promise as never);
+
+      const first = client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      client.stop();
+      await client.start();
+      slow.resolve(stale);
+      await first;
+      await vi.advanceTimersByTimeAsync(0);
+      stale.receive(hello);
+
+      expect(stale.closed?.code).toBe(1000);
+      expect(stale.sent).toEqual([]);
+      sockets[0]!.receive(hello);
+      expect(sockets[0]!.ops()).toEqual([GatewayOpcode.IDENTIFY]);
+    });
+
+    it('keeps the new run going when the abandoned start fails', async () => {
+      const { client, sockets, gatewayUrl } = setup();
+      const slow = deferred<string>();
+      gatewayUrl.mockReturnValueOnce(slow.promise);
+
+      const first = client.start();
+      client.stop();
+      await client.start();
+      slow.reject(new Error('late failure'));
+      await first;
+
+      sockets[0]!.drop(1006);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sockets).toHaveLength(2);
+    });
+
+    it('settles a start that stop abandoned, even if connect never answers', async () => {
+      const { client, connect } = setup();
+      connect.mockReturnValueOnce(new Promise(() => {}) as never);
+
+      const first = client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      client.stop();
+
+      await expect(first).resolves.toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('does not resume the session stop ended', async () => {
+      const { client, last } = await connected();
+      client.stop();
+      await client.start();
+
+      last().drop(1006); // before Hello, so before any new session
+      await vi.advanceTimersByTimeAsync(1_000);
+      last().receive(hello);
+
+      expect(last().url).toBe('wss://gateway.discord.gg/?v=10&encoding=json');
+      expect(last().sent[0]!.op).toBe(GatewayOpcode.IDENTIFY);
+    });
+  });
+
+  describe('liveness', () => {
+    it('replaces a connection that never says Hello, and resumes', async () => {
+      const { sockets, last } = await connected();
+      last().receive({ op: GatewayOpcode.RECONNECT });
+      await vi.advanceTimersByTimeAsync(0);
+
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(sockets[1]!.closed).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sockets[1]!.closed?.code).toBe(4000);
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(sockets).toHaveLength(3);
+      last().receive(hello);
+      expect(last().sent[0]!.op).toBe(GatewayOpcode.RESUME);
+    });
+
+    it('replaces a connection whose Hello carries no heartbeat interval', async () => {
+      const { client, sockets, last } = setup();
+      await client.start();
+      last().receive({ op: GatewayOpcode.HELLO, d: {} });
+
+      await vi.advanceTimersByTimeAsync(31_000);
+
+      expect(sockets).toHaveLength(2);
+    });
+
+    it('gives up on a reconnect that never opens, and closes its socket if it arrives late', async () => {
+      const { sockets, last, connect } = await connected();
+      const late = new FakeSocket('wss://late');
+      const slow = deferred<FakeSocket>();
+      connect.mockReturnValueOnce(slow.promise as never);
+
+      last().drop(1006);
+      await vi.advanceTimersByTimeAsync(1_000 + 30_000 + 2_000);
+      expect(sockets).toHaveLength(2);
+
+      slow.resolve(late);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(late.closed?.code).toBe(1000);
+      expect(sockets[1]!.closed).toBeUndefined();
+    });
+
+    it('rejects start when the first connection does not open in time', async () => {
+      const { client, gatewayUrl } = setup();
+      gatewayUrl.mockReturnValueOnce(new Promise(() => {}));
+
+      const failed = expect(client.start()).rejects.toThrow('30000 ms');
+      await vi.advanceTimersByTimeAsync(30_000);
+      await failed;
+
+      await expect(client.start()).resolves.toBeUndefined();
+    });
+
+    it('identifies on the normal URL once five resumes have failed', async () => {
+      const { last, connect } = await connected();
+      connect.mockImplementation((url: string) => {
+        if (url.includes('resume.discord.gg')) throw new Error('host is gone');
+        return new FakeSocket(url);
+      });
+      const before = connect.mock.calls.length;
+
+      last().drop(1006);
+      await vi.advanceTimersByTimeAsync(1_000 + 2_000 + 4_000 + 8_000 + 16_000 + 30_000);
+
+      const urls = connect.mock.calls.slice(before).map(([url]) => new URL(url).host);
+      expect(urls).toEqual([...Array.from({ length: 5 }, () => 'resume.discord.gg'), 'gateway.discord.gg']);
+      const socket = connect.mock.results.at(-1)!.value as FakeSocket;
+      socket.receive(hello);
+      expect(socket.sent[0]!.op).toBe(GatewayOpcode.IDENTIFY);
+    });
+
+    it.each([
+      ['Reconnect', { op: GatewayOpcode.RECONNECT }],
+      ['a resumable Invalid Session', { op: GatewayOpcode.INVALID_SESSION, d: true }],
+    ])('backs off when %s arrives on a connection that never became ready', async (_name, frame) => {
+      const { sockets, last } = await connected();
+      last().receive(frame);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sockets).toHaveLength(2);
+
+      last().receive(frame);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(sockets).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sockets).toHaveLength(3);
+    });
+
+    it('reconnects when a heartbeat cannot be sent', async () => {
+      const { sockets, last } = await connected();
+      last().failSends = true;
+
+      await vi.advanceTimersByTimeAsync(INTERVAL / 2 + 1_000);
+
+      expect(sockets[0]!.closed?.code).toBe(4000);
+      expect(sockets).toHaveLength(2);
+    });
+
+    it('leaves no timer behind after stop', async () => {
+      const { client } = await connected();
+      client.stop();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('ignores a frame that is not an object', async () => {
+      const { client, last, logger } = await connected();
+
+      expect(() => last().receive(null)).not.toThrow();
+
+      expect(logger.warn).toHaveBeenCalled();
+      expect(client.isReady).toBe(true);
+    });
   });
 });

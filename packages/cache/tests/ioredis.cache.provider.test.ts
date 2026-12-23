@@ -117,12 +117,12 @@ describe('add', () => {
 });
 
 describe('update', () => {
-  it('uses EX with the new TTL in seconds when a TTL is provided', async () => {
+  it('uses EX with XX when a TTL is provided, so a deleted key is not resurrected', async () => {
     vi.mocked(mockRedis.set).mockResolvedValue('OK');
 
     await provider.update('my-key', 'new-value', Duration.fromObject({ minutes: 15 }));
 
-    expect(mockRedis.set).toHaveBeenCalledWith('my-key', 'new-value', 'EX', 900);
+    expect(mockRedis.set).toHaveBeenCalledWith('my-key', 'new-value', 'EX', 900, 'XX');
   });
 
   it('rounds fractional seconds up for the EX flag', async () => {
@@ -130,7 +130,7 @@ describe('update', () => {
 
     await provider.update('my-key', 'new-value', Duration.fromObject({ milliseconds: 2400 }));
 
-    expect(mockRedis.set).toHaveBeenCalledWith('my-key', 'new-value', 'EX', 3);
+    expect(mockRedis.set).toHaveBeenCalledWith('my-key', 'new-value', 'EX', 3, 'XX');
   });
 
   it('uses KEEPTTL with XX when no TTL is provided so an expired key is not resurrected', async () => {

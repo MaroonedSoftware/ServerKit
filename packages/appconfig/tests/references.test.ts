@@ -72,4 +72,10 @@ describe('resolveReferences', () => {
     expect(root.a).toBe('x');
     expect(root.b).toBe('x');
   });
+
+  it.each(['pa$$word', 'a$&b', "a$'b", 'a$`b'])('interpolates %s exactly', password => {
+    const config = { password, url: 'pg://u:${ref:password}@h' };
+    resolveReferences(config);
+    expect(config.url).toBe(`pg://u:${password}@h`);
+  });
 });

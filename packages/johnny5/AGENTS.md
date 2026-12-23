@@ -219,7 +219,12 @@ A workspace plugin declares itself in its own `package.json`:
   guard blocks the command outright rather than allowing it.
 - **`passthrough` disables commander's error handling** for unknown options and excess arguments —
   they reach `run` verbatim. Useful for wrapping another CLI, and a footgun everywhere else.
-- **`OptionSpec.envVar` is a fallback, not an override.** The flag wins when both are present.
+- **`OptionSpec.envVar` is a fallback, not an override.** The flag wins when both are present. The
+  variable satisfies `required` and wins over `default`, and an empty one counts as not set. A flag
+  that takes no value is off for `false`, `0`, `no`, and `off`. Do not replace this with commander's
+  `.env()`, which turns a flag on whenever the variable exists.
+- **`shell.runStreaming` never throws for a failed command, so check what it returns.** A missing
+  command is `127` and a killed one `128` + the signal number, each logged without the arguments.
 - **`unwrap` throws `PromptCancelledError` on cancel.** A Ctrl-C in a prompt is an exception, not a
   falsy return; catch it if you want a clean exit.
 - **`./bin` fixes real bugs in `@swc-node/register`'s stock shim**, notably that `esm-register`

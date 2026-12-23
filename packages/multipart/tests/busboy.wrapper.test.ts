@@ -1,5 +1,5 @@
 // For real-HTTP behavior (close-race, abort handling) see multipart.body.http.integration.test.ts
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
 import { IncomingMessage } from 'node:http';
 import { Readable } from 'node:stream';
 import { EventEmitter } from 'node:events';
@@ -19,6 +19,13 @@ vi.mock('@fastify/busboy', () => {
   return {
     Busboy: MockBusboy,
   };
+});
+
+// Test files share a worker (`isolate: false`), so drop the modules bound to the mock or the
+// real-HTTP suites pick them up whenever they run after this one.
+afterAll(() => {
+  vi.doUnmock('@fastify/busboy');
+  vi.resetModules();
 });
 
 describe('BusboyWrapper', () => {
@@ -198,7 +205,7 @@ describe('BusboyWrapper', () => {
       expect(result.get('file1')).toBeDefined();
     });
 
-    it('should reject promise on error event', async () => {
+    it('should reject with a 400 carrying the cause on error event', async () => {
       const wrapper = new BusboyWrapper(mockReq);
       const fileHandler: FileHandler = vi.fn().mockResolvedValue(undefined);
       const parsePromise = wrapper.parse(fileHandler);
@@ -206,7 +213,7 @@ describe('BusboyWrapper', () => {
       const error = new Error('Parse error');
       wrapper.emit('error', error);
 
-      await expect(parsePromise).rejects.toThrow('Parse error');
+      await expect(parsePromise).rejects.toMatchObject({ statusCode: 400, cause: error });
     });
 
     it('should reject with 413 when a file stream emits "limit"', async () => {
@@ -295,7 +302,7 @@ describe('BusboyWrapper', () => {
 
       wrapper.emit('error', new Error('boom'));
 
-      await expect(parsePromise).rejects.toThrow('boom');
+      await expect(parsePromise).rejects.toMatchObject({ statusCode: 400 });
       expect(mockReq.unpipe).toHaveBeenCalledWith(wrapper);
     });
 

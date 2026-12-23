@@ -2,7 +2,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { WhatsAppError } from './whatsapp.error.js';
 
 /** Reason codes attached to {@link WhatsAppError.internalDetails} when the verification handshake fails. */
-export type WhatsAppVerificationFailureReason = 'invalid_mode' | 'invalid_verify_token' | 'missing_challenge';
+export type WhatsAppVerificationFailureReason = 'missing_configured_verify_token' | 'invalid_mode' | 'invalid_verify_token' | 'missing_challenge';
 
 /** Query-parameter names Meta sends on the verification (`GET`) request. */
 export const WHATSAPP_HUB_MODE_PARAM = 'hub.mode';
@@ -33,7 +33,7 @@ export type VerifyWhatsAppWebhookInput = {
  * challenge value (HTTP 200, `text/plain`).
  *
  * @returns The `hub.challenge` value to write back as the plain-text response.
- * @throws {@link WhatsAppError} when the mode is not `subscribe`, the token does
+ * @throws {@link WhatsAppError} when no `verifyToken` is configured, the mode is not `subscribe`, the token does
  *   not match (constant-time compared), or the challenge is absent. The error's
  *   `internalDetails.reason` is a {@link WhatsAppVerificationFailureReason}; map
  *   to HTTP 403 at the route boundary.
@@ -52,6 +52,13 @@ export type VerifyWhatsAppWebhookInput = {
  */
 export const verifyWhatsAppWebhook = (input: VerifyWhatsAppWebhookInput): string => {
   const { verifyToken, mode, token, challenge } = input;
+
+  // A blank configured token would match a request that carries none.
+  if (!verifyToken?.trim()) {
+    throw new WhatsAppError('WhatsApp webhook verification needs WhatsAppConfig.verifyToken, which is not set').withInternalDetails({
+      reason: 'missing_configured_verify_token' satisfies WhatsAppVerificationFailureReason,
+    });
+  }
 
   if (mode !== 'subscribe') {
     throw new WhatsAppError('WhatsApp webhook verification mode is not "subscribe"').withInternalDetails({

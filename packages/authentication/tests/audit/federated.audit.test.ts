@@ -15,7 +15,7 @@ const ACCESS_TOKEN = 'at_supersecret_value';
 const REFRESH_TOKEN = 'rt_supersecret_value';
 
 let events: AuthenticationAuditEvent[];
-let existingFactor: { id: string; actorId: string; provider: string; subject: string; email?: string; picture?: string } | undefined;
+let existingFactor: { id: string; actorId: string; active: boolean; provider: string; subject: string; email?: string; picture?: string } | undefined;
 let matchedActorId: string | undefined;
 let policyResult: PolicyResult;
 let emailVerified: boolean;
@@ -91,7 +91,7 @@ beforeEach(() => {
 
 describe('federated authorization outcomes', () => {
   it('records a sign-in against an existing identity', async () => {
-    existingFactor = { id: 'of-1', actorId: 'user-1', provider: 'github', subject: 'sub-1' };
+    existingFactor = { id: 'of-1', actorId: 'user-1', active: true, provider: 'github', subject: 'sub-1' };
 
     await build().completeAuthorization(callback);
 
@@ -157,7 +157,7 @@ describe('federated authorization outcomes', () => {
   });
 
   it('never records an access or refresh token', async () => {
-    existingFactor = { id: 'of-1', actorId: 'user-1', provider: 'github', subject: 'sub-1' };
+    existingFactor = { id: 'of-1', actorId: 'user-1', active: true, provider: 'github', subject: 'sub-1' };
     const service = build();
 
     await service.beginAuthorization({ provider: 'github', intent: 'sign-in' });

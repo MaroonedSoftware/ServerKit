@@ -131,6 +131,12 @@ const runner = container.get(JobRunner);
 await runner.start();
 ```
 
+pg-boss reports dropped connections and failed maintenance as `error` events, and Node ends the process when one has no listener. `runner.start()` attaches a listener that logs them. A process that only sends jobs, and starts pg-boss itself without a runner, must add its own before `pgboss.start()`:
+
+```typescript
+pgboss.on('error', error => logger.error(error));
+```
+
 ### 4. Send Jobs
 
 Use the broker to queue jobs for processing:
@@ -287,7 +293,7 @@ registry.set('deliver-webhook', {
 
 The policy is applied to the queue when `runner.start()` runs: an absent queue is **created** with these options, and an existing queue is **updated** to match, so changing a policy and restarting reconciles it. When a registration declares no policy, its queue is created exactly as before — this feature is fully backward-compatible.
 
-**Dead-letter queues are auto-created.** If `deadLetter` names a queue that does not yet exist, the runner creates it (as a plain queue) before the source queue that references it, so you don't have to register a placeholder. A DLQ you actually want to _drain_ is just another registered job whose name matches — give it its own handler (and, if you like, its own policy). A DLQ you only want to inspect can be left unregistered; jobs simply accumulate there for manual review or redrive.
+**Dead-letter queues are auto-created.** If `deadLetter` names a queue that does not yet exist, the runner creates it (as a plain queue) before the source queue that references it, so you don't have to register a placeholder. If it is registered, it gets its own policy, whichever of the two is registered first. A DLQ you actually want to _drain_ is just another registered job whose name matches — give it its own handler (and, if you like, its own policy). A DLQ you only want to inspect can be left unregistered; jobs simply accumulate there for manual review or redrive.
 
 To apply the same defaults to **every** queue without repeating them, set `defaultQueuePolicy` on the runner. Each queue's own policy is layered on top, so a field a queue sets wins over the default:
 
@@ -515,12 +521,12 @@ Entries can be either:
 
 Configuration object for a job. Only `job` is required, so it covers on-demand jobs (`{ job }`), scheduled jobs (`{ job, cron }`), and either with a retry/dead-letter policy and/or a worker policy attached.
 
-| Property | Type              | Description                                                                |
-| -------- | ----------------- | -------------------------------------------------------------------------- |
-| `job`    | `Identifier<Job>` | The job class identifier to instantiate when the job runs.                 |
-| `cron`   | `string`          | Optional cron expression defining when the job should run.                 |
-| `policy` | `JobQueuePolicy`  | Optional per-queue retry and dead-letter policy for the job's queue.       |
-| `worker` | `JobWorkerPolicy` | Optional per-queue worker policy for this node — concurrency and batching. |
+| Property | Type              | Description                                                                                                                                                                |
+| -------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `job`    | `Identifier<Job>` | The job class identifier to instantiate when the job runs.                                                                                                                 |
+| `cron`   | `string`          | Optional cron expression defining when the job should run. The schedule is stored in PostgreSQL, so removing `cron` does not stop it: call `broker.unschedule(name)` once. |
+| `policy` | `JobQueuePolicy`  | Optional per-queue retry and dead-letter policy for the job's queue.                                                                                                       |
+| `worker` | `JobWorkerPolicy` | Optional per-queue worker policy for this node — concurrency and batching.                                                                                                 |
 
 ### `JobQueuePolicy`
 

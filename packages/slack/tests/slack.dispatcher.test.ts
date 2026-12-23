@@ -120,6 +120,22 @@ describe('SlackDispatcher.dispatchEvent', () => {
     expect(handler.handle).toHaveBeenCalledTimes(2);
   });
 
+  it('logs, and still acks, a handled event that could not be recorded', async () => {
+    const { dispatcher, events, logger } = makeDispatcher();
+    const handler = { handle: vi.fn() };
+    events.set(makeEnvelope().event.type, handler);
+    const recordError = new Error('redis down');
+    const idempotency: IdempotencyStore = { deduplicate: async (_key, work) => ({ status: 'processed', result: await work(), recordError }) };
+
+    await expect(dispatcher.dispatchEvent(makeEnvelope(), { idempotency })).resolves.toBeUndefined();
+
+    expect(handler.handle).toHaveBeenCalledOnce();
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('could not be recorded'), {
+      key: slackEventIdempotencyKey(makeEnvelope()),
+      error: recordError,
+    });
+  });
+
   it('never de-duplicates url_verification even with an idempotency store', async () => {
     const { dispatcher } = makeDispatcher();
     const idempotency = makeIdempotencyStore();

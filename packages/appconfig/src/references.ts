@@ -101,7 +101,8 @@ export function resolveReferences(root: object, options?: ResolveReferencesOptio
       if (referenced !== null && typeof referenced === 'object') {
         throw new ServerkitError(`AppConfig reference "${match[1]!.trim()}" resolves to a non-primitive and cannot be interpolated into "${value}"`);
       }
-      result = result.replaceAll(match[0], String(referenced));
+      // A function, because a replacement string gives `$&` and `$$` in the value their pattern meaning.
+      result = result.replaceAll(match[0], () => String(referenced));
     }
     return result;
   };

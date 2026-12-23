@@ -68,6 +68,9 @@ new MultipartBody(req: IncomingMessage, limits?: MultipartLimits)
 
 - `files`: 1
 - `fileSize`: 20 MB (also exported as `MAX_FILE_SIZE` for callers that want to scale relative to the default)
+- `fields`: 1000 (`MAX_FIELDS`)
+- `parts`: 1010 (`MAX_PARTS`)
+- `fieldsSize`: 10 MB (`MAX_FIELDS_SIZE`), kept even when you pass other limits
 
 #### `parse(fileHandler, limits?)`
 
@@ -103,6 +106,7 @@ Configuration options for limiting request sizes:
 | --------------- | -------- | -------- | -------------------------------------------------------------------------------- |
 | `fieldNameSize` | `number` | 100      | Max field name size in bytes                                                     |
 | `fieldSize`     | `number` | 1 MB     | Max field value size in bytes                                                    |
+| `fieldsSize`    | `number` | 10 MB    | Max total size of all field names and values (exceeding it rejects with 413)     |
 | `fields`        | `number` | Infinity | Max number of non-file fields                                                    |
 | `fileSize`      | `number` | Infinity | Max file size in bytes (exceeding it rejects with 413 `Reached file size limit`) |
 | `files`         | `number` | Infinity | Max number of file fields                                                        |
@@ -194,8 +198,10 @@ console.log('Uploaded files:', uploadedFiles);
 
 The parser throws `HttpError` for two HTTP-shaped cases:
 
-- **`413`** — a configured limit was exceeded. `internalDetails.reason` is one of `Reached parts limit`, `Reached files limit`, `Reached fields limit`, or `Reached file size limit` (the last also includes `fieldname` and `filename`).
-- **`400`** — the client disconnected before the request body finished streaming.
+- **`413`** — a configured limit was exceeded. `internalDetails.reason` is one of `Reached parts limit`, `Reached files limit`, `Reached fields limit`, `Reached total field size limit`, or `Reached file size limit` (the last also includes `fieldname` and `filename`).
+- **`400`** — the body is malformed (the parser's error is the `cause`), or the client disconnected before it finished streaming.
+
+Either way the open file streams are destroyed, so a handler's `pipeline()` rejects and can clean up.
 
 It also throws a plain `ServerkitError` **synchronously** if you call `parse()` twice on the same `MultipartBody` — the request body can only be consumed once.
 

@@ -166,8 +166,8 @@ const { signature, timestamp } = signRequestBody({ secret, body, timestamp: Date
 The receiver then guards the route with `requireSignature('webhook')`. Leave out `timestamp` on
 both sides and the signature is `prefix + HMAC(raw body)`; with no `prefix` either, that is the
 bare HMAC the policy has always verified, so existing configs keep working unchanged. A denial
-is a 401 whose reason is one of `SignatureFailureReason`: `missing_timestamp`,
-`invalid_timestamp`, `timestamp_out_of_window`, or `invalid_signature`. The policy reads "now"
+is a 401 whose reason is one of `SignatureFailureReason`: `missing_secret` (the configured secret is
+blank, usually an unset environment variable), `missing_timestamp`, `invalid_timestamp`, `timestamp_out_of_window`, or `invalid_signature`. The policy reads "now"
 from the policy envelope, so tests control the clock through `PolicyService.buildEnvelope`.
 
 ## API
@@ -215,7 +215,9 @@ from the policy envelope, so tests control the clock through `PolicyService.buil
 `@maroonedsoftware/servercore/serverfeed` maps the `@maroonedsoftware/serverfeed` realtime bus
 onto SSE frames: it replays the backlog from the client's `Last-Event-ID` (or `?lastEventId=`),
 emits a `resync` event when the resume point predates the replay buffer, then streams live events
-matching the `?source=…&kind=…&level=…&correlationId=…` filter until the socket closes.
+matching the `?source=…&kind=…&level=…&correlationId=…` filter until the socket closes. The backlog
+is sent as fast as the client reads it, so its size does not matter. A field that cannot be
+JSON-encoded (a circular reference, a BigInt) arrives as `{ "unserializable": true }`.
 
 ```typescript
 import { handleServerFeed } from '@maroonedsoftware/servercore/serverfeed';

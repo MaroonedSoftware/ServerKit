@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { AppConfigBuilder } from '../../src/app.config.builder.js';
 import { AppConfigStore } from '../../src/options/app.config.store.js';
+import { AppConfigKeyedResolver } from '../../src/resolvers/app.config.resolver.keyed.js';
+import { AppConfigSourceEnv } from '../../src/sources/app.config.source.env.js';
 import { stubSource } from '../source.stub.js';
 
 /**
@@ -154,6 +156,103 @@ describe('AppConfigStore watch capability', () => {
     await vi.waitFor(() => expect(store.current.get('a')).toBe(2));
     expect(store.current.get('b')).toBe(1);
     expect(staticLoad).toHaveBeenCalledTimes(1); // not re-loaded by the other source's signal
+  });
+
+  /** A resolver for `${v:…}` tokens that waits for `gate` before it answers. */
+  const gatedResolver = (gate: () => Promise<unknown>) => new AppConfigKeyedResolver(stubSource({ get: gate }), /\$\{v:([^}]+)\}/g);
+
+  it('keeps both updates when two sources change at once', async () => {
+    const first = watchableSource({ a: 1, secret: '${v:x}' });
+    const second = watchableSource({ b: 1 });
+    let release = () => {};
+    let gate: Promise<unknown> = Promise.resolve('s');
+    const store = await new AppConfigBuilder()
+      .addSource(first.source)
+      .addSource(second.source)
+      .addResolver(gatedResolver(() => gate))
+      .buildStore();
+
+    // The first reload is held up resolving its secret while the second source changes.
+    gate = new Promise(resolve => (release = () => resolve('s')));
+    first.set({ a: 2, secret: '${v:x}' });
+    first.signal();
+    await vi.waitFor(() => expect(first.load).toHaveBeenCalledTimes(2));
+    second.set({ b: 2 });
+    second.signal();
+    release();
+
+    await vi.waitFor(() => expect(store.current.toObject()).toEqual({ a: 2, b: 2, secret: 's' }));
+  });
+
+  it('still reloads after an earlier reload failed', async () => {
+    const watched = watchableSource({ a: 1 });
+    const store = await new AppConfigBuilder().addSource(watched.source).buildStore();
+
+    watched.load.mockRejectedValueOnce(new Error('boom'));
+    const failed = store.reload();
+    watched.set({ a: 2 });
+    const succeeded = store.reload();
+
+    await expect(failed).rejects.toThrow('boom');
+    await succeeded;
+    expect(store.current.get('a')).toBe(2);
+  });
+
+  it('folds a burst of signals into the reload that is waiting, but not into the one running', async () => {
+    const watched = watchableSource({ a: 1 });
+    const store = await new AppConfigBuilder().addSource(watched.source).buildStore();
+
+    watched.signal();
+    watched.signal();
+    watched.signal();
+    await vi.waitFor(() => expect(watched.load).toHaveBeenCalledTimes(2));
+
+    // That load has already read its value, so this change needs another one.
+    watched.set({ a: 2 });
+    watched.signal();
+
+    await vi.waitFor(() => expect(store.current.get('a')).toBe(2));
+    expect(watched.load).toHaveBeenCalledTimes(3);
+  });
+
+  it('drops a waiting watch-triggered reload on dispose', async () => {
+    const watched = watchableSource({ a: 1 });
+    const store = await new AppConfigBuilder().addSource(watched.source).buildStore();
+
+    watched.signal();
+    store.dispose();
+    await store.reload(); // queued behind the dropped one
+
+    expect(watched.load).toHaveBeenCalledTimes(2); // the initial build and the explicit reload
+  });
+
+  it('resolves references again when another source changes what they point at', async () => {
+    const watched = watchableSource({ net: { host: 'old' } });
+    const store = await new AppConfigBuilder()
+      .addSource(stubSource({ load: async () => ({ svc: { url: 'http://${ref:net.host}/' } }) }))
+      .addSource(watched.source)
+      .resolveReferences()
+      .buildStore();
+    expect(store.current.toObject()).toMatchObject({ svc: { url: 'http://old/' } });
+
+    watched.set({ net: { host: 'new' } });
+    watched.signal();
+
+    await vi.waitFor(() => expect(store.current.toObject()).toMatchObject({ svc: { url: 'http://new/' } }));
+  });
+
+  it('picks up a rotated secret referenced from a captured environment', async () => {
+    let secret = 'v1';
+    const store = await new AppConfigBuilder()
+      .addSource(new AppConfigSourceEnv({ groupSeparator: '__', environment: { DB__password: '${v:db}' } }))
+      .addResolver(gatedResolver(async () => secret))
+      .buildStore();
+    expect(store.current.toObject()).toEqual({ DB: { password: 'v1' } });
+
+    secret = 'v2';
+    await store.reload();
+
+    expect(store.current.toObject()).toEqual({ DB: { password: 'v2' } });
   });
 
   it('stops watching and releases the watcher on dispose', async () => {
