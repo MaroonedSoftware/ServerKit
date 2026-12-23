@@ -1,6 +1,6 @@
 {
   "name": "@maroonedsoftware/slack",
-  "version": "3.3.3",
+  "version": "3.4.0",
   "description": "Slack utilities for ServerKit.",
   "author": {
     "name": "Marooned Software",

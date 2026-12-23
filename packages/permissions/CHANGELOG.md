@@ -1,5 +1,27 @@
 # @maroonedsoftware/permissions
 
+## 0.5.0
+
+### Minor Changes
+
+- ef02fce: Security: `check`, `checkDetailed`, `explain`, and `lookupObjects` no longer allow a banned subject through an exclusion.
+
+  - With groups that contain each other, a provisional answer from the cycle guard was cached and reused, so `viewer - banned` could allow a banned subject and `viewer & banned` could deny one who had both.
+  - An exclusion whose subtracted side goes deeper than `maxDepth` now denies, as documented. It used to allow. Raise `maxDepth` if a legitimate check starts to report `maxDepthExceeded`.
+  - An exclusion whose subtracted side depends on its own answer denies.
+  - A `tupleToUserset` walk skips parents whose namespace does not define the computed relation instead of throwing `unknown_relation`.
+  - `ExclusionTrace` gains an optional `inconclusive` flag.
+
+- 8baa0b6: `ModelValidatingTupleRepository` no longer hides that the repository it wraps lacks `listObjects` or `listSubjects`. It answered with an empty list, so `lookupObjects` reported that a subject had access to nothing instead of throwing.
+
+  The two methods are now `undefined` on the wrapper when the wrapped repository does not have them. Code that holds a wrapper typed without its repository, as plain `ModelValidatingTupleRepository`, has to check for them before calling, as the base class already required.
+
+### Patch Changes
+
+- 007c65c: Raise the minimum versions of dependencies with published security advisories: `@modelcontextprotocol/sdk` to 1.32.0 and `zod` to 4.6.6.
+
+  `koa` and `fastify` are peer dependencies, so your app chooses their versions. Upgrade to `koa` 3.3.1 and `fastify` 5.12.5 or later to get their fixes.
+
 ## 0.4.1
 
 ### Patch Changes

@@ -1,5 +1,20 @@
 # @maroonedsoftware/fastify
 
+## 0.4.20
+
+### Patch Changes
+
+- Updated dependencies [4977f9a]
+- Updated dependencies [3e60eb7]
+- Updated dependencies [007c65c]
+- Updated dependencies [3383f5e]
+- Updated dependencies [be36cc3]
+- Updated dependencies [4636254]
+  - @maroonedsoftware/appconfig@2.8.0
+  - @maroonedsoftware/authentication@7.1.0
+  - @maroonedsoftware/zod@0.8.2
+  - @maroonedsoftware/servercore@0.6.0
+
 ## 0.4.19
 
 ### Patch Changes

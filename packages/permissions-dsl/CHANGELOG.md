@@ -1,5 +1,19 @@
 # @maroonedsoftware/permissions-dsl
 
+## 0.6.2
+
+### Patch Changes
+
+- 007c65c: Raise the minimum versions of dependencies with published security advisories: `@modelcontextprotocol/sdk` to 1.32.0 and `zod` to 4.6.6.
+
+  `koa` and `fastify` are peer dependencies, so your app chooses their versions. Upgrade to `koa` 3.3.1 and `fastify` 5.12.5 or later to get their fixes.
+
+- 270c2ee: `pdsl compile` writes a generated file again when it was deleted or edited since the last run. It used to report the file as reused from cache and leave it missing. `compile(config, { dryRun: true })` now reports such files too, so the `johnny5` permissions check catches them.
+- Updated dependencies [007c65c]
+- Updated dependencies [ef02fce]
+- Updated dependencies [8baa0b6]
+  - @maroonedsoftware/permissions@0.5.0
+
 ## 0.6.1
 
 ### Patch Changes

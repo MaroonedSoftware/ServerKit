@@ -1,5 +1,19 @@
 # @maroonedsoftware/whatsapp
 
+## 2.2.0
+
+### Minor Changes
+
+- 3383f5e: Security: webhook verification refuses a blank `appSecret` (`missing_app_secret`) or `verifyToken` (`missing_configured_verify_token`). An unset environment variable resolves to an empty string, and forged webhooks signed with an empty key were accepted.
+
+  `WhatsAppDispatcher` logs a warning when an item was handled but the idempotency store could not record it.
+
+### Patch Changes
+
+- Updated dependencies [3e60eb7]
+- Updated dependencies [4cf3e77]
+  - @maroonedsoftware/cache@0.7.0
+
 ## 2.1.2
 
 ### Patch Changes

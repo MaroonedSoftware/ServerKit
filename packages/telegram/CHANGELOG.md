@@ -1,5 +1,15 @@
 # @maroonedsoftware/telegram
 
+## 2.1.4
+
+### Patch Changes
+
+- 4cf3e77: The dispatchers log a warning when a delivery was handled but the idempotency store could not record it.
+- f9b6c91: `dispatchTelegram` no longer rejects when `answerCallbackQuery` fails. A slow button handler that succeeded could end in "query is too old", so the webhook returned a 500 and Telegram redelivered the update and ran the handler again. A failed acknowledgement also hid the handler's own error.
+- Updated dependencies [3e60eb7]
+- Updated dependencies [4cf3e77]
+  - @maroonedsoftware/cache@0.7.0
+
 ## 2.1.3
 
 ### Patch Changes
