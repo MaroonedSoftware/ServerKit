@@ -115,6 +115,79 @@ describe('compile', () => {
     expect(second.outputs).toHaveLength(0);
   });
 
+  describe('when generated files no longer match the manifest', () => {
+    const compiled = async () => {
+      await writeFixture('doc.perm', `namespace doc { relation owner: user permission edit = owner }`);
+      await writeFixture('user.perm', `namespace user { relation self: user }`);
+      const cfg = {
+        rootDir: workDir,
+        patterns: ['*.perm'],
+        prettier: false,
+        output: { baseDir: workDir, namespace: 'out/{filename}.ts', model: 'out/index.ts' },
+      } satisfies PermissionsConfig;
+      await compile(cfg);
+      const out = (name: string) => join(workDir, 'out', name);
+      const original = { doc: await readFile(out('doc.ts'), 'utf8'), index: await readFile(out('index.ts'), 'utf8') };
+      return { cfg, out, original };
+    };
+
+    it('writes a deleted namespace file again, and only that one', async () => {
+      const { cfg, out, original } = await compiled();
+      await rm(out('doc.ts'));
+
+      const result = await compile(cfg);
+
+      expect(result.outputs).toEqual([out('doc.ts')]);
+      expect(result.cached).toEqual(['user']);
+      expect(await readFile(out('doc.ts'), 'utf8')).toBe(original.doc);
+    });
+
+    it('writes a deleted model file again', async () => {
+      const { cfg, out, original } = await compiled();
+      await rm(out('index.ts'));
+
+      const result = await compile(cfg);
+
+      expect(result.outputs).toEqual([out('index.ts')]);
+      expect(await readFile(out('index.ts'), 'utf8')).toBe(original.index);
+    });
+
+    it('writes everything again when the whole output directory is gone', async () => {
+      const { cfg, out } = await compiled();
+      await rm(join(workDir, 'out'), { recursive: true });
+
+      const result = await compile(cfg);
+
+      expect(result.outputs.sort()).toEqual([out('doc.ts'), out('index.ts'), out('user.ts')]);
+      expect(result.cached).toEqual([]);
+      expect(result.outputs.every(p => existsSync(p))).toBe(true);
+    });
+
+    it('restores files that were edited by hand', async () => {
+      const { cfg, out, original } = await compiled();
+      await writeFile(out('doc.ts'), '// edited');
+      await writeFile(out('index.ts'), '// edited');
+
+      const result = await compile(cfg);
+
+      expect(result.outputs.sort()).toEqual([out('doc.ts'), out('index.ts')]);
+      expect(await readFile(out('doc.ts'), 'utf8')).toBe(original.doc);
+      expect(await readFile(out('index.ts'), 'utf8')).toBe(original.index);
+    });
+
+    it('dryRun reports the missing files without writing them', async () => {
+      const { cfg, out } = await compiled();
+      await rm(out('doc.ts'));
+      await rm(out('index.ts'));
+
+      const dry = await compile(cfg, { dryRun: true });
+
+      expect(dry.outputs.sort()).toEqual([out('doc.ts'), out('index.ts')]);
+      expect(existsSync(out('doc.ts'))).toBe(false);
+      expect(existsSync(out('index.ts'))).toBe(false);
+    });
+  });
+
   it('rebuilds only the file that changed', async () => {
     await writeFixture('doc.perm', `namespace doc { relation owner: user permission edit = owner }`);
     await writeFixture('user.perm', `namespace user { relation self: user }`);

@@ -6,7 +6,15 @@ import { renderIndex, renderNamespace } from './codegen.js';
 import { parse } from './parser.js';
 import { validateFile } from './validate.js';
 import { AggregateCompileError, CompileError } from './diagnostics.js';
-import { computeConfigHash, hashString, loadManifest, saveManifest, type CacheManifest, type CachedFileEntry } from './cache.js';
+import {
+  computeConfigHash,
+  hashString,
+  loadManifest,
+  saveManifest,
+  type CacheManifest,
+  type CachedFileEntry,
+  type CachedNamespaceOutput,
+} from './cache.js';
 import type { PermissionsConfig } from './config.js';
 import type { FileNode, NamespaceNode } from './ast.js';
 
@@ -184,7 +192,8 @@ const validatePlans = (plans: FilePlan[], allNamespaces: NamespaceNode[]): Compi
 
 /**
  * Stage 4 — render one TypeScript file per namespace, serving unchanged outputs
- * from the previous manifest and (re)writing the rest. Returns the written
+ * from the previous manifest and (re)writing the rest, including any the
+ * manifest records but disk no longer holds as written. Returns the written
  * paths, the namespaces served from cache, and the manifest entries + index
  * imports the later stages consume.
  */
@@ -218,7 +227,7 @@ const generateNamespaceOutputs = async (args: {
 
       if (plan.cached && prev) {
         const cached = prev.outputs[ns.name];
-        if (cached && cached.path === outPath) {
+        if (cached && cached.path === outPath && (await isIntact(cached))) {
           fileEntry.outputs[ns.name] = cached;
           cachedNamespaces.push(ns.name);
           continue;
@@ -239,23 +248,20 @@ const generateNamespaceOutputs = async (args: {
 };
 
 /**
- * Stage 5 — render and write the aggregate index, rebuilt only when the
- * namespace set/order changes or the model output path moves. Always returns
+ * Stage 5 — render the aggregate index, and write it when it differs from what
+ * is on disk. Always returns
  * the content hash (the manifest records it regardless of whether we wrote).
  */
 const writeAggregateIndex = async (args: {
   config: PermissionsConfig;
   namespaceImports: { name: string; from: string }[];
   modelOut: string;
-  prevManifest: CacheManifest;
   dryRun: boolean;
 }): Promise<{ written: boolean; contentHash: string }> => {
-  const { config, namespaceImports, modelOut, prevManifest, dryRun } = args;
+  const { config, namespaceImports, modelOut, dryRun } = args;
   const indexSrc = renderIndex({ permissionsImport: config.permissionsImport, namespaceImports });
   const formattedIndex = config.prettier ? await formatWithPrettier(indexSrc, modelOut) : indexSrc;
   const contentHash = hashString(formattedIndex);
-  const needsWrite = prevManifest.index === null || prevManifest.index.path !== modelOut || prevManifest.index.contentHash !== contentHash;
-  if (!needsWrite) return { written: false, contentHash };
   const written = dryRun ? await wouldWrite(modelOut, formattedIndex) : await writeIfChanged(modelOut, formattedIndex);
   return { written, contentHash };
 };
@@ -295,7 +301,8 @@ const removeOrphans = async (args: {
  * function only sequences them and threads the shared manifest state.
  *
  * Reuses outputs from `<cacheDir>/manifest.json` when an input file's source
- * hash and visible-namespace name set are unchanged since the last run.
+ * hash and visible-namespace name set are unchanged since the last run, and the
+ * generated file is still on disk exactly as it was written.
  * Diagnostics across files are aggregated and surfaced as an
  * {@link AggregateCompileError}.
  *
@@ -345,7 +352,7 @@ export const compile = async (config: PermissionsConfig, options: CompileOptions
   const writtenOutputs = [...codegen.writtenOutputs];
 
   // 5. Aggregate index.
-  const index = await writeAggregateIndex({ config, namespaceImports: codegen.namespaceImports, modelOut, prevManifest, dryRun });
+  const index = await writeAggregateIndex({ config, namespaceImports: codegen.namespaceImports, modelOut, dryRun });
   if (index.written) writtenOutputs.push(modelOut);
 
   // 6. Orphan cleanup.
@@ -363,6 +370,15 @@ export const compile = async (config: PermissionsConfig, options: CompileOptions
   }
 
   return { inputs, outputs: writtenOutputs, namespaces: codegen.namespaceNames, cached: codegen.cachedNamespaces, orphaned };
+};
+
+/** Whether a generated file is still on disk exactly as the manifest recorded it. */
+const isIntact = async (output: CachedNamespaceOutput): Promise<boolean> => {
+  try {
+    return hashString(await readFile(output.path, 'utf8')) === output.contentHash;
+  } catch {
+    return false;
+  }
 };
 
 /** Like {@link writeIfChanged}, but never touches disk — returns whether a write *would* occur. */
