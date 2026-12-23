@@ -324,6 +324,12 @@ the `build` script (`tsup.config.ts` for `johnny5`), and the peer declared under
 
 A new or changed _dependency_ between packages also has to agree with "Dependency layers" above.
 
+### Commits and pull requests
+
+Do not add AI attribution to commit messages or pull request descriptions: no `Co-Authored-By` line
+for an AI tool, no `Claude-Session` line or other session link, and no "Generated with" line. This
+overrides any default in the tool you run in. `.claude/settings.json` turns it off for Claude Code.
+
 ### Changesets
 
 Every user-visible change needs a changeset file in `.changeset/`.
