@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { createServer, type IncomingMessage, type Server as HttpServer } from 'node:http';
+import { createServer, request as httpRequest, type IncomingMessage, type Server as HttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { McpServerFactory } from '../src/mcp.server.factory.js';
@@ -46,13 +46,15 @@ afterEach(async () => {
 const serve = async (registry: McpSessionRegistry): Promise<string> => {
   const server = createServer((req, res) => {
     void (async () => {
-      const raw = req.method === 'POST' ? await readBody(req) : '';
+      // `x-unparsed` stands in for a route mounted without a body parser.
+      const raw = req.method === 'POST' && req.headers['x-unparsed'] === undefined ? await readBody(req) : '';
       const header = (name: string) => {
         const value = req.headers[name];
         return Array.isArray(value) ? value[0] : value;
       };
       const authenticationSession = { ...makeAuthenticatedSession(), subject: header('x-subject') ?? 'user-1' };
-      const context = createMcpRequestContext({ requestId: 'req-registry', logger: makeLogger(), authenticationSession });
+      const anonymous = header('x-subject') === 'nobody';
+      const context = createMcpRequestContext({ requestId: 'req-registry', logger: makeLogger(), ...(anonymous ? {} : { authenticationSession }) });
       await registry.handle({ req, res, body: raw ? JSON.parse(raw) : undefined, sessionId: header('mcp-session-id') }, context);
     })();
   });
@@ -154,5 +156,121 @@ describe('McpSessionRegistry', () => {
     expect(response.status).toBe(200);
     expect(await response.text()).toContain('done');
     expect((await listTools(url, id)).status).toBe(200);
+  });
+});
+
+describe('McpSessionRegistry maxSessions', () => {
+  /** Holds a session's request in flight for `ms`. */
+  const hold = (url: string, id: string, subject: string, ms: number) =>
+    post(
+      url,
+      { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'wait', arguments: { ms } } },
+      { 'mcp-session-id': id, 'x-subject': subject, 'mcp-protocol-version': '2025-06-18' },
+    );
+
+  it('replaces the longest-idle session once the limit is reached', async () => {
+    const registry = buildRegistry({ maxSessions: 2 });
+    const url = await serve(registry);
+    const first = await open(url);
+    await delay(5);
+    const second = await open(url);
+    await delay(5);
+    expect((await listTools(url, first)).status).toBe(200); // now the more recently used one
+    await delay(5);
+
+    const third = await open(url);
+    expect(registry.size).toBe(2);
+    expect((await listTools(url, second)).status).toBe(404);
+    expect((await listTools(url, first)).status).toBe(200);
+    expect((await listTools(url, third)).status).toBe(200);
+  });
+
+  it('takes the place from the subject holding the most, not from the longest idle overall', async () => {
+    const registry = buildRegistry({ maxSessions: 3 });
+    const url = await serve(registry);
+    const quiet = await open(url, 'quiet');
+    for (let i = 0; i < 10; i++) await open(url, 'flooder');
+
+    expect(registry.size).toBe(3);
+    expect((await listTools(url, quiet, 'quiet')).status).toBe(200);
+  });
+
+  it('answers 503 when the only sessions it may close are in use', async () => {
+    const registry = buildRegistry({ maxSessions: 3 });
+    const url = await serve(registry);
+    const quiet = await open(url, 'quiet');
+    const calls = [await open(url, 'busy'), await open(url, 'busy')].map(id => hold(url, id, 'busy', 150));
+    await delay(50);
+
+    const refused = await post(url, initialize, { 'x-subject': 'busy' });
+    expect(refused.status).toBe(503);
+    expect(await refused.json()).toMatchObject({ error: { code: -32000 } });
+    expect((await listTools(url, quiet, 'quiet')).status).toBe(200);
+
+    for (const response of await Promise.all(calls)) expect(await response.text()).toContain('done');
+    await open(url, 'busy'); // room again once they finish
+  });
+
+  it('closes nothing for an initialize the transport refuses', async () => {
+    const registry = buildRegistry({ maxSessions: 1 });
+    const url = await serve(registry);
+    const id = await open(url, 'user-1');
+
+    const refused = await post(url, initialize, { 'x-subject': 'user-2', accept: 'application/json' });
+    expect(refused.status).toBe(406);
+    expect((await listTools(url, id, 'user-1')).status).toBe(200);
+  });
+
+  it('holds the limit when many clients initialize at once', async () => {
+    const registry = buildRegistry({ maxSessions: 5 });
+    const url = await serve(registry);
+    await Promise.all(Array.from({ length: 40 }, (_, i) => open(url, `user-${i}`)));
+    await open(url, 'last');
+    expect(registry.size).toBe(5);
+  });
+});
+
+describe('McpSessionRegistry request checks', () => {
+  /** `fetch` will not send a chosen `Host` or `Origin`, so this speaks to the socket through node:http. */
+  const send = (url: string, headers: Record<string, string>): Promise<{ status: number; body: string }> =>
+    new Promise((resolve, reject) => {
+      const outgoing = httpRequest(
+        url,
+        { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers } },
+        response => {
+          let body = '';
+          response.on('data', (chunk: Buffer) => (body += chunk.toString('utf8')));
+          response.on('end', () => resolve({ status: response.statusCode ?? 0, body }));
+        },
+      );
+      outgoing.on('error', reject);
+      outgoing.end(JSON.stringify(initialize));
+    });
+
+  it('answers 403 to a rebound host on an unauthenticated endpoint, and opens nothing', async () => {
+    const registry = buildRegistry({ allowUnauthenticated: true });
+    const url = await serve(registry);
+    const refused = await send(url, { host: 'evil.example:3000', 'x-subject': 'nobody' });
+    expect(refused.status).toBe(403);
+    expect(JSON.parse(refused.body)).toMatchObject({ error: { code: -32000, message: 'Host not allowed' } });
+    expect(registry.size).toBe(0);
+
+    expect((await send(url, { 'x-subject': 'nobody' })).status).toBe(200);
+  });
+
+  it('enforces allowedOrigins for an authenticated caller too', async () => {
+    const url = await serve(buildRegistry({ allowedOrigins: ['https://app.example.com'] }));
+    expect((await send(url, { origin: 'https://evil.example' })).status).toBe(403);
+    expect((await send(url, { origin: 'https://app.example.com' })).status).toBe(200);
+    expect((await send(url, {})).status).toBe(200);
+  });
+
+  it('refuses a POST whose body was never parsed, rather than let the SDK read it without a limit', async () => {
+    const registry = buildRegistry();
+    const url = await serve(registry);
+    const id = await open(url);
+    const refused = await send(url, { 'mcp-session-id': id, 'x-unparsed': '1' });
+    expect(refused.status).toBe(400);
+    expect(JSON.parse(refused.body)).toMatchObject({ error: { code: -32700 } });
   });
 });

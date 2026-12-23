@@ -35,6 +35,27 @@ describe('closestMcpNames', () => {
   });
 });
 
+describe('a tool name longer than any real one', () => {
+  const long = `read_channel_${'x'.repeat(900_000)}`;
+
+  it('is not compared, since the cost grows with a length the caller chooses', () => {
+    const many = Array.from({ length: 30 }, (_, i) => `read_channel_${i}`);
+    const startedAt = performance.now();
+    expect(closestMcpNames(long, many)).toEqual([]);
+    expect(performance.now() - startedAt).toBeLessThan(250); // took about 5 seconds
+  });
+
+  it('is cut in the message', () => {
+    const message = unknownMcpToolMessage(long, names);
+    expect(message).toBe(`No tool named "${long.slice(0, 128)}…". List the tools to see which ones there are.`);
+  });
+
+  it('still compares a name of exactly 128 characters', () => {
+    const name = 'a'.repeat(128);
+    expect(closestMcpNames(name, [`${name}b`])).toEqual([`${name}b`]);
+  });
+});
+
 describe('unknownMcpToolMessage', () => {
   it('names the tool and the closest ones', () => {
     expect(unknownMcpToolMessage('list_channel', names)).toBe(

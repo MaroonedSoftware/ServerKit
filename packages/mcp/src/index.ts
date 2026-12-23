@@ -1,5 +1,6 @@
 export * from './mcp.config.js';
 export * from './mcp.instructions.js';
+export type { McpHeaderAccessor } from './mcp.request.origin.js';
 export * from './mcp.error.js';
 export * from './mcp.auth.js';
 export * from './mcp.auth.policy.js';
@@ -10,7 +11,7 @@ export * from './mcp.elicitation.js';
 export * from './mcp.authentication.session.js';
 export * from './mcp.require.policy.js';
 export * from './mcp.tool.handler.js';
-export * from './mcp.closest.names.js';
+export { MCP_CLOSEST_NAMES_LIMIT, closestMcpNames, unknownMcpToolMessage } from './mcp.closest.names.js';
 export * from './mcp.explained.tool.handler.js';
 export * from './mcp.capped.tool.handler.js';
 export * from './mcp.help.tool.handler.js';

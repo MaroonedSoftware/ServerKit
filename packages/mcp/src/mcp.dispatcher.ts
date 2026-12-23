@@ -1,7 +1,10 @@
 import { Injectable } from 'injectkit';
+import { httpError } from '@maroonedsoftware/errors';
 import { Logger } from '@maroonedsoftware/logger';
 import { isInitializeRequest, isJSONRPCRequest, type JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import { McpConfig, McpSessionMode } from './mcp.config.js';
+import { McpError } from './mcp.error.js';
+import { mcpOriginCheck, refusedMcpHeader } from './mcp.request.origin.js';
 import { McpServerFactory } from './mcp.server.factory.js';
 import { McpSessionRegistry, type McpStatefulExchange } from './mcp.session.registry.js';
 import { KoaMcpTransport } from './mcp.transport.js';
@@ -35,7 +38,7 @@ import { resolveMcpInstructions, type McpDispatchOptions } from './mcp.instructi
  *     return;
  *   }
  *
- *   const response = await dispatcher.dispatch(ctx.parsedBody as JSONRPCMessage, context);
+ *   const response = await dispatcher.dispatch(ctx.parsedBody as JSONRPCMessage, context, { getHeader: name => ctx.get(name) });
  *   if (response) ctx.body = response;
  *   else ctx.status = 202; // a notification — nothing to return
  * });
@@ -43,6 +46,8 @@ import { resolveMcpInstructions, type McpDispatchOptions } from './mcp.instructi
  */
 @Injectable()
 export class McpDispatcher {
+  private warnedUnchecked = false;
+
   constructor(
     private readonly factory: McpServerFactory,
     private readonly sessions: McpSessionRegistry,
@@ -65,8 +70,15 @@ export class McpDispatcher {
    *
    * `options.instructions` is resolved only for an `initialize` message, the one
    * response that carries it, so a resolver costs nothing on any other call.
+   *
+   * @throws {HttpError} 403 when `Host` or `Origin` is not allowed. See
+   *   {@link McpConfig.allowedHosts} and {@link McpConfig.allowedOrigins}.
+   * @throws {@link McpError} when either list is configured and `options.getHeader`
+   *   was not passed, since the check the config asks for cannot be made.
    */
   async dispatch(message: JSONRPCMessage, context: McpRequestContext, options: McpDispatchOptions = {}): Promise<JSONRPCMessage | undefined> {
+    this.assertOrigin(context, options);
+
     const expectsResponse = isJSONRPCRequest(message);
     const instructions = isInitializeRequest(message) ? await resolveMcpInstructions(options.instructions, context) : undefined;
 
@@ -96,5 +108,29 @@ export class McpDispatcher {
       this.logger.warn('dispatchStateful called while sessionMode is not "stateful"; check your route wiring');
     }
     await this.sessions.handle(exchange, context, options);
+  }
+
+  /** Refuses a stateless request whose `Host` or `Origin` is not allowed. */
+  private assertOrigin(context: McpRequestContext, { getHeader }: McpDispatchOptions): void {
+    const check = mcpOriginCheck(this.config, context);
+    if (check === undefined) return;
+
+    if (getHeader === undefined) {
+      if (check === 'configured') {
+        throw new McpError('McpConfig.allowedHosts or allowedOrigins is set; pass getHeader to dispatch so it can be checked').withInternalDetails({
+          kind: 'misconfiguration',
+          field: 'getHeader',
+        });
+      }
+      // The loopback rule is a default nobody configured, so a route written before it keeps working.
+      if (!this.warnedUnchecked) {
+        this.warnedUnchecked = true;
+        this.logger.warn('Unauthenticated MCP endpoint is reachable from web pages; pass getHeader to dispatch so Host and Origin are checked');
+      }
+      return;
+    }
+
+    const refused = refusedMcpHeader(this.config, context, getHeader);
+    if (refused !== undefined) throw httpError(403).withInternalDetails({ reason: 'mcp_header_not_allowed', header: refused });
   }
 }

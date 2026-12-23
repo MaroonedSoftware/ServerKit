@@ -5,9 +5,10 @@ import { Logger } from '@maroonedsoftware/logger';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
-import { McpConfig, MCP_DEFAULT_SESSION_IDLE_TIMEOUT_MS } from './mcp.config.js';
+import { McpConfig, MCP_DEFAULT_MAX_SESSIONS, MCP_DEFAULT_SESSION_IDLE_TIMEOUT_MS } from './mcp.config.js';
 import { McpServerFactory } from './mcp.server.factory.js';
 import { createMcpRequestContext, mcpContext, type McpRequestContext } from './mcp.request.context.js';
+import { refusedMcpHeader } from './mcp.request.origin.js';
 import { resolveMcpInstructions, type McpDispatchOptions } from './mcp.instructions.js';
 
 /**
@@ -49,7 +50,8 @@ export type McpStatefulExchange = {
  * naming the session under any other subject is answered exactly as an unknown
  * session is, 404, so a leaked `Mcp-Session-Id` neither works for nor reveals
  * itself to anybody else. A session idle past {@link McpConfig.sessionIdleTimeoutMs}
- * is closed on the next request to the registry, without a timer of its own.
+ * is closed on the next request to the registry, without a timer of its own. At
+ * {@link McpConfig.maxSessions} a new session replaces an idle one.
  *
  * The tradeoff is session affinity: a session lives in one process's memory, so
  * requests must route back to the same node. This in-memory `Map` assumes that.
@@ -82,7 +84,9 @@ export class McpSessionRegistry {
    * Answers 404 (JSON-RPC `-32001`, as the SDK transport does) for a session id
    * that is unknown, closed, idle-evicted or opened by another subject, which is
    * what tells a client to start over with `initialize`. A request with no
-   * session id that is not an `initialize` still gets 400.
+   * session id that is not an `initialize` still gets 400. So does a POST with no
+   * parsed body. A `Host` or `Origin` that is not allowed gets 403, and an
+   * `initialize` with no room for another session 503.
    *
    * `options.instructions` is resolved only when this request opens a session,
    * and the session keeps that text for its lifetime.
@@ -90,6 +94,23 @@ export class McpSessionRegistry {
   async handle(exchange: McpStatefulExchange, context: McpRequestContext, options: McpDispatchOptions = {}): Promise<void> {
     const { req, res, body, sessionId } = exchange;
     const subject = context.authenticationSession?.subject;
+
+    const refused = refusedMcpHeader(this.config ?? {}, context, name => {
+      const value = req.headers[name];
+      return Array.isArray(value) ? value[0] : value;
+    });
+    if (refused !== undefined) {
+      this.logger.warn('MCP request refused: header not allowed; see McpConfig.allowedHosts and allowedOrigins', { header: refused });
+      writeJsonRpcError(res, 403, -32000, `${refused} not allowed`);
+      return;
+    }
+    if (req.method === 'POST' && body === undefined) {
+      // The SDK would read the request itself here, with no limit on its size.
+      this.logger.warn('MCP POST arrived without a parsed body; check that the route runs the body parser');
+      writeJsonRpcError(res, 400, -32700, 'Parse error: no request body');
+      return;
+    }
+
     await this.evictIdle();
 
     const found = sessionId ? this.sessions.get(sessionId) : undefined;
@@ -109,20 +130,29 @@ export class McpSessionRegistry {
         writeJsonRpcError(res, 400, -32000, 'No valid session; send an initialize request first.');
         return;
       }
+      if (this.isFull() && this.findDisplaceable(subject) === undefined) {
+        this.logger.warn('MCP session refused: maxSessions reached and none can be closed', { sessions: this.sessions.size });
+        writeJsonRpcError(res, 503, -32000, 'Too many sessions; try again later.');
+        return;
+      }
       session = await this.open(await resolveMcpInstructions(options.instructions, context), subject);
     }
 
+    await this.run(session, exchange, context);
+  }
+
+  /** Runs one request on a session, which is not idle meanwhile. */
+  private async run(session: McpSession, { req, res, body }: McpStatefulExchange, context: McpRequestContext): Promise<void> {
     // The session's `Server` holds what the client sent in `initialize`; hand it to
     // handlers. It is still undefined while the `initialize` request itself runs.
     const sessionContext = createMcpRequestContext({ ...context, clientCapabilities: session.server.getClientCapabilities() });
-    const live = session;
-    live.active++;
-    live.lastSeen = Date.now();
+    session.active++;
+    session.lastSeen = Date.now();
     try {
-      await mcpContext.run(sessionContext, () => live.transport.handleRequest(req, res, body));
+      await mcpContext.run(sessionContext, () => session.transport.handleRequest(req, res, body));
     } finally {
-      live.active--;
-      live.lastSeen = Date.now();
+      session.active--;
+      session.lastSeen = Date.now();
     }
   }
 
@@ -141,8 +171,51 @@ export class McpSessionRegistry {
     const idle = [...this.sessions.entries()].filter(([, session]) => session.active === 0 && session.lastSeen < cutoff);
     for (const [id, session] of idle) {
       this.sessions.delete(id);
-      this.logger.debug('MCP session closed for idleness', { sessionId: id });
-      await session.transport.close().catch((error: unknown) => this.logger.warn('MCP session failed to close', { sessionId: id, error }));
+      await this.closeSession(id, session, 'MCP session closed for idleness');
+    }
+  }
+
+  private async closeSession(id: string, session: McpSession, message: string): Promise<void> {
+    this.logger.debug(message, { sessionId: id });
+    await session.transport.close().catch((error: unknown) => this.logger.warn('MCP session failed to close', { sessionId: id, error }));
+  }
+
+  private isFull(): boolean {
+    return this.sessions.size >= (this.config?.maxSessions ?? MCP_DEFAULT_MAX_SESSIONS);
+  }
+
+  /**
+   * The session a new one for `subject` may displace, if there is any: the longest idle
+   * of the subject holding the most. A subject holding fewer than the newcomer already
+   * does is left alone, so a caller that keeps its sessions busy cannot use up everyone
+   * else's.
+   */
+  private findDisplaceable(subject: string | undefined): { id: string; session: McpSession } | undefined {
+    const held = new Map<string | undefined, number>();
+    for (const session of this.sessions.values()) held.set(session.subject, (held.get(session.subject) ?? 0) + 1);
+    const heldBy = (holder: string | undefined) => held.get(holder) ?? 0;
+
+    let found: { id: string; session: McpSession } | undefined;
+    for (const [id, session] of this.sessions) {
+      if (session.active > 0 || heldBy(session.subject) < heldBy(subject)) continue;
+      const lead = found === undefined ? 1 : heldBy(session.subject) - heldBy(found.session.subject);
+      if (found === undefined || lead > 0 || (lead === 0 && session.lastSeen < found.session.lastSeen)) found = { id, session };
+    }
+    return found;
+  }
+
+  /**
+   * Closes idle sessions until one for `subject` fits. Called once its `initialize` has
+   * been accepted, not before: a caller sending malformed ones would otherwise close
+   * other people's sessions without ever holding one itself.
+   */
+  private makeRoom(subject: string | undefined): void {
+    while (this.isFull()) {
+      const displaced = this.findDisplaceable(subject);
+      // Concurrent requests took what was there when this one was let in. The next session makes up for it.
+      if (displaced === undefined) return;
+      this.sessions.delete(displaced.id);
+      void this.closeSession(displaced.id, displaced.session, 'MCP session closed to make room');
     }
   }
 
@@ -152,6 +225,7 @@ export class McpSessionRegistry {
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: id => {
+        this.makeRoom(subject);
         this.sessions.set(id, session);
         this.logger.debug('MCP session opened', { sessionId: id });
       },
