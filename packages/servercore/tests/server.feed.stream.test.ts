@@ -239,12 +239,23 @@ describe('handleServerFeed over a real socket', () => {
     return new Promise((resolve, reject) => {
       http
         .get({ port, host: '127.0.0.1' }, response => {
-          let text = '';
+          // Reads line by line: rescanning everything received so far on each chunk is slow enough on
+          // a busy machine to hit the test timeout.
+          const ids: number[] = [];
+          let partial = '';
           response.setEncoding('utf8');
           response.on('data', (chunk: string) => {
-            text += chunk;
-            if (text.endsWith('\n\n') && text.includes(`\nid: ${last}\n`))
-              resolve([...text.matchAll(/^id: (\d+)$/gm)].map(match => Number(match[1])));
+            if (!chunk.includes('\n')) {
+              partial += chunk;
+              return;
+            }
+            const lines = (partial + chunk).split('\n');
+            partial = lines.pop() ?? '';
+            for (const line of lines) {
+              if (line.startsWith('id: ')) ids.push(Number(line.slice(4)));
+              // A blank line ends an event.
+              else if (line === '' && ids.at(-1) === last) resolve(ids);
+            }
           });
           response.on('error', reject);
           response.on('end', () => reject(new Error('stream ended early')));
