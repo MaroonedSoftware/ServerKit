@@ -55,7 +55,7 @@
   },
   "dependencies": {
     "injectkit": "^1.7.1",
-    "zod": "^4.5.4"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@repo/config-eslint": "workspace:*",

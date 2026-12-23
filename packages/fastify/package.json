@@ -79,14 +79,14 @@
     "@maroonedsoftware/mcp": "workspace:*",
     "@maroonedsoftware/serverfeed": "workspace:*",
     "@maroonedsoftware/zod": "workspace:*",
-    "@modelcontextprotocol/sdk": "^1.30.0",
+    "@modelcontextprotocol/sdk": "^1.32.0",
     "@repo/config-eslint": "workspace:*",
     "@repo/config-typescript": "workspace:*",
     "@types/type-is": "^1.6.7",
     "fast-json-stringify": "^7.0.0",
-    "fastify": "^5.12.1",
+    "fastify": "^5.12.5",
     "rate-limiter-flexible": "^11.2.0",
-    "zod": "^4.5.4"
+    "zod": "^4.6.6"
   },
   "engines": {
     "node": ">=22"
