@@ -1,5 +1,68 @@
 # @maroonedsoftware/koa
 
+## 4.2.0
+
+### Minor Changes
+
+- d13f616: A request body that cannot be read is answered with the status that says why. Every such failure used to be a 422.
+
+  **Default change:** a body past its parser's `limit` is a 413, an unsupported `Content-Encoding` a 415, and a body cut short or not matching its `Content-Length` a 400. A body that was read but could not be parsed is still a 422 (or the parser's own 400). A client or test that checks for a 422 on an oversized body needs the 413.
+
+- 9993bdf: Security: JSON request bodies are no longer rewritten while they are parsed, and converting a bigint string is bounded.
+
+  **Breaking:** `defaultParserMappings` no longer sets `bigIntReviver` on its JSON parsers. A string such as `"100n"` in a request body now arrives as that string, not as a `bigint`. Validate the field with `zBigint()` from `@maroonedsoftware/zod`, which could not work before because the value reached it already converted. A route that validates with `z.bigint()` or uses the converted value directly must change. To keep the old behaviour, pass a parser mapping whose `JsonParserOptions` has `reviver: bigIntReviver`.
+
+  `bigIntReviver` leaves a string of more than 1000 digits as a string, and `zBigint()` rejects one.
+
+- 11454ee: Rate limiting and `ctx.ip` can be made to work behind a proxy.
+
+  - `new ServerKitServerBuilder({ proxy, proxyIpHeader, maxIpsCount })` tells Koa to read the client address from the proxy's header. Off by default, as before. With `proxy: true`, `maxIpsCount` defaults to 1, so the address is the one your proxy added and not one the caller sent. Set it to the number of proxies in front of the app.
+  - `rateLimiterMiddleware(limiter, { key })` counts by something other than `ctx.ip`, and `serverKitDefaultMiddleware(container, { rateLimiter: { key } })` passes it through.
+
+- a8c7665: Security: the server feed says who may open it, and carries less by default.
+
+  **Breaking:** `serverFeedRouter` (`@maroonedsoftware/koa/serverfeed`) and `serverFeedRoutes` (`@maroonedsoftware/fastify/serverfeed`) need a `policy`, and throw without one. The default used to be the MFA policy, which any user with two factors passes, while the feed shows the whole server's activity. Name a policy only operators pass. `policy: MFA_SATISFIED_POLICY` keeps the old behaviour, and `false` still admits any valid session.
+
+  **Default change:** `ServerFeed.reportError` no longer puts the stack in `data.stack`; construct the feed with `includeStacks: true` to keep it. `ServerFeedLogger` mirrors only the message, not the parameters logged with it; pass `{ forwardParams: true }` as its fourth argument to keep them.
+
+- eb262c6: A server whose boot fails or is interrupted no longer keeps serving, and its `start` hooks no longer overlap its `shutdown` hooks.
+
+  **Default change:** when a module's `start` hook throws, `builder.start()` still rejects with the error, and the server now closes: it stops listening, runs the `shutdown` hooks, and exits with code 1. It used to stay listening, half wired. Pass `closeOnStartFailure: false` to `start` to keep that and close it yourself. Catch the rejection either way, because an unhandled one ends the process before the `shutdown` hooks have run.
+
+  A shutdown that begins while `start` hooks are running skips the ones not yet started, and waits up to `shutdownGraceMs` for the one in flight before it runs any `shutdown` hook. `builder.start()` then resolves, and an error from the interrupted hook is logged instead of thrown.
+
+  `ServerKitCrashKind` gains `'startFailed'`, so an exhaustive `switch` over it needs the new case.
+
+### Patch Changes
+
+- 78fc4f7: Remove dependencies the package never imported, so installs are smaller:
+
+  - `authentication`: `arctic` and `zxcvbn-ts`. The password check uses the `@zxcvbn-ts/*` packages, which stay.
+  - `fastify`: `@maroonedsoftware/appconfig`.
+  - `koa`: `@maroonedsoftware/appconfig` and `luxon`.
+  - `permissions`: `injectkit`.
+
+  If your app imports one of these without declaring it, add it to your own dependencies. The likeliest case is `arctic`, which the OAuth 2.0 sign-in example uses.
+
+- Updated dependencies [d13f616]
+- Updated dependencies [6a66473]
+- Updated dependencies [9993bdf]
+- Updated dependencies [526b6f5]
+- Updated dependencies [52dd812]
+- Updated dependencies [8cf0179]
+- Updated dependencies [ecb1f7f]
+- Updated dependencies [5912f80]
+- Updated dependencies [a8c7665]
+- Updated dependencies [fef6b8c]
+- Updated dependencies [9a92084]
+- Updated dependencies [bca5c2a]
+- Updated dependencies [f2398b8]
+- Updated dependencies [eb262c6]
+- Updated dependencies [78fc4f7]
+  - @maroonedsoftware/servercore@0.7.0
+  - @maroonedsoftware/authentication@8.0.0
+  - @maroonedsoftware/serverfeed@0.2.0
+
 ## 4.1.7
 
 ### Patch Changes

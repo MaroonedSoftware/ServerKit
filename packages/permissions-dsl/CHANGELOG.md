@@ -1,5 +1,12 @@
 # @maroonedsoftware/permissions-dsl
 
+## 0.6.3
+
+### Patch Changes
+
+- Updated dependencies [78fc4f7]
+  - @maroonedsoftware/permissions@0.5.1
+
 ## 0.6.2
 
 ### Patch Changes
