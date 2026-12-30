@@ -36,7 +36,7 @@ Runtime dependencies: `@maroonedsoftware/errors`, `@maroonedsoftware/logger`, `d
 ## Position in the graph
 
 - **Depends on:** `errors`, `logger`.
-- **Depended on by:** `fastify`, `johnny5`, `koa`, `servercore`.
+- **Depended on by:** `johnny5`, `servercore`.
 - **Subpath exports:**
   - `.` — core, plus the sources and resolvers that need no extra dependency (file, JSON, dotenv,
     fetch, env).

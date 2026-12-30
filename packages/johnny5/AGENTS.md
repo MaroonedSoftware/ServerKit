@@ -31,7 +31,8 @@ Runtime dependencies: `@clack/prompts`, `@maroonedsoftware/appconfig`, `@maroone
 - **Depends on:** `appconfig`, `logger`. `servercore`, `permissions`, and `permissions-dsl` are **optional**
   peers reached only through their subpaths.
 - **Depended on by:** nothing internal.
-- **Subpath exports:** ten, and every one exists to keep an optional peer off the core install.
+- **Subpath exports:** ten, so a CLI loads only the checks it uses. Seven also keep an optional peer off the
+  core install; `./docker`, `./versions`, and `./filesystem` need none.
 
 | Subpath         | Exports                                                                                                                                                        | Optional peer pulled in                                                                                      |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |

@@ -22,12 +22,12 @@ Required peers: `fastify` (^5), `@fastify/cors` (^11). Optional peers: `@maroone
 unlocks the `./serverfeed` subpath; `@maroonedsoftware/zod`, `zod`, and `fast-json-stringify`
 unlock `./zod` (the last only for response serialization).
 
-Runtime dependencies: `appconfig`, `authentication`, `errors`, `logger`, `policies`, `servercore`,
+Runtime dependencies: `authentication`, `errors`, `logger`, `policies`, `servercore`,
 plus `fastify-plugin`, `injectkit`, and `type-is`.
 
 ## Position in the graph
 
-- **Depends on:** `servercore` (the framework-neutral core), `appconfig`, `authentication`,
+- **Depends on:** `servercore` (the framework-neutral core), `authentication`,
   `errors`, `logger`, `policies`.
 - **Depended on by:** `scim`, as an **optional** peer for its `./fastify` subpath.
 - **Subpath exports:** `./serverfeed` — the SSE adapter for `@maroonedsoftware/serverfeed`, an

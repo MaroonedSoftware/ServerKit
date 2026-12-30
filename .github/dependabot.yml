@@ -14,3 +14,23 @@ updates:
       actions:
         patterns: ['*']
         update-types: [minor, patch]
+
+  # One entry covers the whole workspace: the root lockfile, every package.json, and the catalogs in
+  # pnpm-workspace.yaml.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    # Leave a range alone while the new version already satisfies it. Peer ranges are floors that
+    # consumers have to meet, so raising one on every release would narrow what they can install.
+    versioning-strategy: increase-if-necessary
+    # As above, each major version gets a pull request of its own.
+    groups:
+      npm-production:
+        dependency-type: production
+        update-types: [minor, patch]
+      npm-development:
+        dependency-type: development
+        update-types: [minor, patch]

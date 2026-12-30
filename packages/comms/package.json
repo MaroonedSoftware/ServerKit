@@ -34,7 +34,8 @@
   "scripts": {
     "build": "tsup src/index.ts --format esm --sourcemap && tsc --emitDeclarationOnly --declaration",
     "build:ci": "eslint --max-warnings=0 && pnpm run build",
-    "lint": "eslint --fix",
+    "lint": "eslint --max-warnings=0",
+    "lint:fix": "eslint --fix",
     "format": "prettier --write .",
     "test": "vitest run",
     "test:ci": "vitest run --coverage"
@@ -42,7 +43,7 @@
   "dependencies": {
     "@maroonedsoftware/errors": "workspace:*",
     "@maroonedsoftware/logger": "workspace:*",
-    "injectkit": "^1.7.1"
+    "injectkit": "catalog:"
   },
   "devDependencies": {
     "@repo/config-eslint": "workspace:*",

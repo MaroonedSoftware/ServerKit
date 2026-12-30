@@ -33,21 +33,22 @@
   "scripts": {
     "build": "tsup src/index.ts --format esm --sourcemap && tsc --emitDeclarationOnly --declaration",
     "build:ci": "eslint --max-warnings=0 && pnpm run build",
-    "lint": "eslint --fix",
+    "lint": "eslint --max-warnings=0",
+    "lint:fix": "eslint --fix",
     "format": "prettier --write .",
     "test": "vitest run",
     "test:ci": "vitest run --coverage"
   },
   "dependencies": {
     "@maroonedsoftware/errors": "workspace:*",
-    "@node-rs/argon2": "^2.2.0",
-    "injectkit": "^1.7.1",
-    "luxon": "^3.7.2"
+    "@node-rs/argon2": "catalog:",
+    "injectkit": "catalog:",
+    "luxon": "catalog:"
   },
   "devDependencies": {
     "@repo/config-eslint": "workspace:*",
     "@repo/config-typescript": "workspace:*",
-    "@types/luxon": "^3.7.5"
+    "@types/luxon": "catalog:"
   },
   "engines": {
     "node": ">=22"
