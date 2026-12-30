@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { DateTime } from 'luxon';
+import { DateTime, Duration } from 'luxon';
 import type { CacheProvider } from '@maroonedsoftware/cache';
 import { RecoveryChallengeService, RecoveryChallengeServiceOptions } from '../../src/recovery/recovery.challenge.service.js';
 import { RecoveryEligibleChannel } from '../../src/recovery/types.js';
+import { MemoryCache } from '../memory.cache.js';
 
 const makeCache = () => {
   const store = new Map<string, string>();
@@ -96,6 +97,32 @@ describe('RecoveryChallengeService', () => {
     const peeked = await service.peek(issued.challengeId);
     expect(peeked?.selectedChannel).toBe('email');
     expect(peeked?.channelChallengeId).toBe('email-chal-1');
+  });
+
+  it('attachChannelSelection does not extend the life of the challenge', async () => {
+    vi.useFakeTimers();
+    try {
+      service = new RecoveryChallengeService(new RecoveryChallengeServiceOptions(Duration.fromObject({ minutes: 10 })), new MemoryCache());
+      const { challengeId } = await service.issue({ actor, reason: 'password_reset', eligibleChannels: channels });
+
+      vi.advanceTimersByTime(Duration.fromObject({ minutes: 9 }).toMillis());
+      await service.attachChannelSelection(challengeId, { selectedChannel: 'email', channelChallengeId: 'email-chal-1' });
+      expect(await service.peek(challengeId)).toMatchObject({ selectedChannel: 'email' });
+
+      vi.advanceTimersByTime(Duration.fromObject({ minutes: 2 }).toMillis());
+      expect(await service.peek(challengeId)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('attachChannelSelection does not bring back a challenge redeemed while it ran', async () => {
+    service = new RecoveryChallengeService(new RecoveryChallengeServiceOptions(), new MemoryCache());
+    const { challengeId } = await service.issue({ actor, reason: 'password_reset', eligibleChannels: channels });
+
+    await Promise.all([service.attachChannelSelection(challengeId, { selectedChannel: 'email' }), service.redeem(challengeId)]);
+
+    expect(await service.peek(challengeId)).toBeNull();
   });
 
   it('attachChannelSelection returns null when the challenge does not exist', async () => {

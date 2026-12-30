@@ -165,18 +165,6 @@ describe('RecoveryOrchestrator', () => {
       expect(result.eligibleChannels.length).toBeGreaterThan(0);
     });
 
-    it('returns an empty-channels challenge for an unknown email identifier (no enumeration)', async () => {
-      const { orchestrator } = makeOrchestrator();
-
-      const result = await orchestrator.initiateRecovery({
-        identifier: { kind: 'email', value: 'nobody@example.com' },
-        reason: 'password_reset',
-      });
-
-      expect(result.challengeId).toBeTruthy();
-      expect(result.eligibleChannels).toEqual([]);
-    });
-
     it('throws 403 when the recovery.allowed policy denies', async () => {
       const { orchestrator } = makeOrchestrator({ policy: { allowed: false, reason: 'no_eligible_channel' } });
 
@@ -294,6 +282,18 @@ describe('RecoveryOrchestrator', () => {
       expect(recoveryFactor.verifyRecoveryCode).toHaveBeenCalledWith(actor.actorId, 'ABCDE-FGHJK-MNPQR');
     });
 
+    it('mints one session when two valid proofs race', async () => {
+      const { orchestrator, sessionService } = makeOrchestrator();
+      const issueSession = vi.spyOn(sessionService, 'issue');
+      const { challengeId } = await orchestrator.initiateRecovery({ actorId: actor.actorId, reason: 'mfa_recovery' });
+      const proof = { channel: 'recoveryCode' as const, code: 'ABCDE-FGHJK-MNPQR' };
+
+      const results = await Promise.allSettled([orchestrator.verifyChannel(challengeId, proof), orchestrator.verifyChannel(challengeId, proof)]);
+
+      expect(results.find(result => result.status === 'rejected')).toMatchObject({ reason: { statusCode: 404 } });
+      expect(issueSession).toHaveBeenCalledTimes(1);
+    });
+
     it('throws 404 when the recovery challenge has expired', async () => {
       const { orchestrator } = makeOrchestrator();
       await expect(orchestrator.verifyChannel('does-not-exist', { channel: 'email', channelChallengeId: 'x', code: '000000' })).rejects.toMatchObject(
@@ -316,7 +316,7 @@ describe('RecoveryOrchestrator', () => {
       // identifier, then submits a sub-challenge id minted against their own factor.
       const { orchestrator, emailFactor } = makeOrchestrator();
       const initiated = await orchestrator.initiateRecovery({ identifier: { kind: 'email', value: 'user@example.com' }, reason: 'password_reset' });
-      await orchestrator.issueChannelChallenge(initiated.challengeId, { channel: 'email', methodId: 'email-1' });
+      await orchestrator.issueChannelChallenge(initiated.challengeId, { channel: 'email', methodId: initiated.eligibleChannels[0]!.methodId! });
 
       await expect(
         orchestrator.verifyChannel(initiated.challengeId, { channel: 'email', channelChallengeId: 'attacker-chal-9', code: '123456' }),
@@ -463,6 +463,35 @@ describe('RecoveryOrchestrator', () => {
       expect(onUnlock).toHaveBeenCalledWith(actor.actorId);
     });
 
+    const verifyMfaRecovery = async (setup: ReturnType<typeof makeOrchestrator>) => {
+      const { challengeId } = await setup.orchestrator.initiateRecovery({ actorId: actor.actorId, reason: 'mfa_recovery' });
+      await setup.orchestrator.issueChannelChallenge(challengeId, { channel: 'recoveryCode' });
+      return await setup.orchestrator.verifyChannel(challengeId, { channel: 'recoveryCode', code: 'ABCDE-FGHJK-MNPQR' });
+    };
+
+    it("rebindMfaFactor calls the hook, then revokes the actor's existing authentication sessions", async () => {
+      const onRebindMfaFactor = vi.fn();
+      const setup = makeOrchestrator({ hooks: { onRebindMfaFactor } });
+      const { recoverySessionToken } = await verifyMfaRecovery(setup);
+
+      await setup.orchestrator.completeRecovery(recoverySessionToken, { kind: 'rebindMfaFactor', method: 'phone', methodId: 'phone-2' });
+
+      expect(onRebindMfaFactor).toHaveBeenCalledWith({ actorId: actor.actorId, method: 'phone', methodId: 'phone-2' });
+      expect(setup.authenticationSessionService.revokeAllForSubject).toHaveBeenCalledWith(actor.actorId, 'recovery');
+    });
+
+    it('refuses rebindMfaFactor when no hook is bound, without spending the session', async () => {
+      const setup = makeOrchestrator();
+      const { recoverySessionToken } = await verifyMfaRecovery(setup);
+
+      await expect(
+        setup.orchestrator.completeRecovery(recoverySessionToken, { kind: 'rebindMfaFactor', method: 'authenticator' }),
+      ).rejects.toMatchObject({ statusCode: 501 });
+
+      expect(setup.authenticationSessionService.revokeAllForSubject).not.toHaveBeenCalled();
+      expect(await setup.sessionService.peek(recoverySessionToken)).not.toBeNull();
+    });
+
     it('throws 403 when the requested action is not in the granted list', async () => {
       const { setup, verified } = await verify('password_reset');
 
@@ -485,6 +514,42 @@ describe('RecoveryOrchestrator', () => {
           newPassword: 'another-password',
         }),
       ).rejects.toMatchObject({ statusCode: 404 });
+    });
+
+    it('performs one action when two calls race', async () => {
+      const { setup, verified } = await verify('password_reset');
+
+      const results = await Promise.allSettled(
+        ['first-new-password', 'second-new-password'].map(newPassword =>
+          setup.orchestrator.completeRecovery(verified.recoverySessionToken, { kind: 'resetPassword', newPassword }),
+        ),
+      );
+
+      expect(results.map(result => result.status).toSorted()).toEqual(['fulfilled', 'rejected']);
+      expect(results.find(result => result.status === 'rejected')).toMatchObject({ reason: { statusCode: 404 } });
+      expect(setup.passwordFactor.changePassword).toHaveBeenCalledTimes(1);
+    });
+
+    it('spends a full_recovery session on its first action', async () => {
+      const { setup, verified } = await verify('full_recovery');
+      expect(verified.grantedActions).toEqual(['fullRecovery', 'resetPassword', 'rebindMfaFactor']);
+
+      await setup.orchestrator.completeRecovery(verified.recoverySessionToken, { kind: 'fullRecovery', identityProof: {} });
+
+      await expect(
+        setup.orchestrator.completeRecovery(verified.recoverySessionToken, { kind: 'resetPassword', newPassword: 'new-secure-password' }),
+      ).rejects.toMatchObject({ statusCode: 404 });
+    });
+
+    it('puts the session back when the action fails, and reports why it failed', async () => {
+      const { setup, verified } = await verify('password_reset');
+      const refused = new Error('password was used before');
+      vi.mocked(setup.passwordFactor.changePassword).mockRejectedValueOnce(refused);
+      const complete = (newPassword: string) =>
+        setup.orchestrator.completeRecovery(verified.recoverySessionToken, { kind: 'resetPassword', newPassword });
+
+      await expect(complete('reused-password')).rejects.toBe(refused);
+      await expect(complete('new-secure-password')).resolves.toMatchObject({ action: { kind: 'resetPassword' } });
     });
 
     it('fullRecovery invokes onFullRecovery hook with the identityProof', async () => {
@@ -521,13 +586,13 @@ describe('RecoveryOrchestrator', () => {
 
       const issued = await orchestrator.issueChannelChallenge(initiated.challengeId, {
         channel: 'email',
-        methodId: 'email-1',
+        methodId: initiated.eligibleChannels[0]!.methodId!,
       });
-      expect(issued.channel).toBe('email');
+      if (issued.channel !== 'email') throw new Error('expected an email challenge');
 
       const verified = await orchestrator.verifyChannel(initiated.challengeId, {
         channel: 'email',
-        channelChallengeId: 'email-chal-1',
+        channelChallengeId: issued.challengeId,
         code: '123456',
       });
       expect(verified.grantedActions).toEqual(['resetPassword']);

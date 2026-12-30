@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyScimPatch } from '../src/patch/patch.applier.js';
+import { splitSchemaUrn } from '../src/patch/patch.attributes.js';
 
 describe('applyScimPatch', () => {
   describe('add', () => {
@@ -245,6 +246,26 @@ describe('applyScimPatch', () => {
     });
   });
 
+  describe('splitSchemaUrn', () => {
+    it.each([
+      ['userName', { attributePath: 'userName' }],
+      ['urn:ietf:params:scim:schemas:core:2.0:User', { attributePath: '' }],
+      ['URN:IETF:params:scim:schemas:core:2.0:Group:members', { attributePath: 'members' }],
+      ['urn:acme:hr:1.0:User', { extension: 'urn:acme:hr:1.0:User', attributePath: '' }],
+      ['urn:acme:hr:1.0:User:a.b', { extension: 'urn:acme:hr:1.0:User', attributePath: 'a.b' }],
+      ['urn:acme:hr:1:User:a:b', { extension: 'urn:acme:hr:1:User', attributePath: 'a:b' }],
+      // The first version followed by a resource name wins.
+      ['urn:acme:2.0:3.0:User:a', { extension: 'urn:acme:2.0:3.0:User', attributePath: 'a' }],
+      ['urn:acme:1:2:User:a', { extension: 'urn:acme:1:2', attributePath: 'User:a' }],
+      // The namespace is never the version, and without a version the last colon decides.
+      ['urn:1:User:a', { extension: 'urn:1:User', attributePath: 'a' }],
+      ['urn:acme:hr:badge', { extension: 'urn:acme:hr', attributePath: 'badge' }],
+      ['urn:acme:hr:2.0', { extension: 'urn:acme:hr', attributePath: '2.0' }],
+    ])('splits %s', (path, expected) => {
+      expect(splitSchemaUrn(path)).toEqual(expected);
+    });
+  });
+
   describe('attribute names and values', () => {
     it.each([
       ['path', { op: 'Replace', path: 'Active', value: false }],
@@ -320,17 +341,36 @@ describe('applyScimPatch', () => {
       expect(performance.now() - started).toBeLessThan(1000);
     });
 
+    // 100 KB of this took over 30 seconds when one regular expression matched the whole URN.
+    const backtracking = `urn:${'1:'.repeat(50_000)}\nx`;
+
     it.each([
-      ['repeated colons', `urn:${':'.repeat(1_000_000)}`],
-      ['repeated versions', `urn:${':2.0'.repeat(250_000)}`],
-      ['one long version', `urn:x:${'1'.repeat(1_000_000)}!`],
-    ])('splits a megabyte URN of %s in linear time', (_name, path) => {
+      ['a path', { op: 'add', path: backtracking, value: 1 }],
+      ['a pathless key', { op: 'add', value: { [backtracking]: 1 } }],
+    ])('rejects a URN of version-like segments as %s promptly', (_name, op) => {
       const started = performance.now();
-      try {
-        applyScimPatch({}, [{ op: 'add', path, value: 1 }]);
-      } catch (error) {
-        expect(error).toMatchObject({ statusCode: 400 });
-      }
+      invalid([op], 'invalidPath');
+      expect(performance.now() - started).toBeLessThan(1000);
+    });
+
+    it('accepts a path or key of 512 characters and rejects one more', () => {
+      const longest = 'a'.repeat(512);
+      expect(applyScimPatch({}, [{ op: 'add', path: longest, value: 1 }])).toEqual({ [longest]: 1 });
+      expect(applyScimPatch({}, [{ op: 'add', value: { [longest]: 1 } }])).toEqual({ [longest]: 1 });
+      invalid([{ op: 'add', path: `${longest}a`, value: 1 }], 'invalidPath');
+      invalid([{ op: 'add', value: { [`${longest}a`]: 1 } }], 'invalidPath');
+      invalid([{ op: 'remove', path: `members[value eq "${longest}"]` }], 'invalidPath');
+    });
+
+    // Called directly, since the applier refuses paths this long before splitting them.
+    it.each([
+      ['version-like segments', backtracking],
+      ['repeated colons', `urn:${':'.repeat(100_000)}`],
+      ['repeated versions', `urn:${':2.0'.repeat(25_000)}`],
+      ['one long version', `urn:x:${'1'.repeat(100_000)}!`],
+    ])('splits a long URN of %s in linear time', (_name, path) => {
+      const started = performance.now();
+      splitSchemaUrn(path);
       expect(performance.now() - started).toBeLessThan(1000);
     });
 

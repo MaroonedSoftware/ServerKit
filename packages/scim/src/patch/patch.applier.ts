@@ -8,6 +8,9 @@ import { type AttributeScope, coreScope, extensionScope, splitSchemaUrn, subScop
 /** SCIM allows an attribute and one sub-attribute below a resource. The rest is slack for non-standard nesting. */
 const MAX_PATH_SEGMENTS = 10;
 
+/** Characters in a path, or in a key of a pathless value. The longest standard path, URN and filter included, is well under half of this. */
+const MAX_PATH_LENGTH = 512;
+
 /**
  * Apply a SCIM PATCH operation list to a resource (RFC 7644 §3.5.2).
  * Returns a *new* object — neither the resource nor the operations are mutated.
@@ -51,6 +54,7 @@ const applyOne = (resource: Record<string, unknown>, op: ScimPatchOp): void => {
       throw scimError(400, 'invalidValue', 'Bad Request').withDetails({ message: 'Pathless add/replace requires an object value' });
     }
     for (const [key, entry] of Object.entries(value)) {
+      assertPathLength(key);
       // Entra and Okta put whole paths in the keys of a pathless operation.
       if (!Object.hasOwn(resource, key) && PATH_KEY.test(key)) applyAtPath(resource, parsePatchPath(key), kind, entry);
       else mergeAttribute(resource, key, coreScope, kind, entry);
@@ -61,6 +65,7 @@ const applyOne = (resource: Record<string, unknown>, op: ScimPatchOp): void => {
   if (typeof op.path !== 'string') {
     throw scimError(400, 'invalidPath', 'Bad Request').withDetails({ message: 'PATCH path must be a string' });
   }
+  assertPathLength(op.path);
   applyAtPath(resource, parsePatchPath(op.path), kind, value);
 };
 
@@ -85,6 +90,11 @@ interface ParsedPath {
 }
 
 const invalidPath = (message: string) => scimError(400, 'invalidPath', 'Bad Request').withDetails({ message });
+
+/** Runs before a path reaches any parsing, so that the cost of parsing one is bounded. */
+const assertPathLength = (path: string): void => {
+  if (path.length > MAX_PATH_LENGTH) throw invalidPath(`PATCH path is longer than ${MAX_PATH_LENGTH} characters`);
+};
 
 const splitSegments = (path: string): string[] => {
   // The limit keeps a path of a million dots from allocating a million segments.

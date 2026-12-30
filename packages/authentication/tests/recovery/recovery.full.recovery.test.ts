@@ -11,7 +11,7 @@ import { RecoveryOrchestrator } from '../../src/recovery/recovery.orchestrator.j
 import { RecoverySessionService, RecoverySessionServiceOptions } from '../../src/recovery/recovery.session.service.js';
 import { MemoryCache } from '../memory.cache.js';
 
-/** Full recovery through the default policy, rather than a policy double that always allows. */
+/** MFA and full recovery through the default policy, rather than a policy double that always allows. */
 
 const actorId = 'user-1';
 const factor = { id: 'email-1', actorId, active: true, value: 'user@example.com' };
@@ -45,14 +45,14 @@ beforeEach(() => {
   ({ orchestrator, challenges } = build());
 });
 
-describe('full recovery under the default policy', () => {
+describe.each(['mfa_recovery', 'full_recovery'] as const)('%s under the default policy', reason => {
   it('offers only the recovery code', async () => {
-    const { eligibleChannels } = await orchestrator.initiateRecovery({ actorId, reason: 'full_recovery' });
+    const { eligibleChannels } = await orchestrator.initiateRecovery({ actorId, reason });
     expect(eligibleChannels).toEqual([{ channel: 'recoveryCode' }]);
   });
 
   it('cannot be started or completed with an email code', async () => {
-    const { challengeId } = await orchestrator.initiateRecovery({ actorId, reason: 'full_recovery' });
+    const { challengeId } = await orchestrator.initiateRecovery({ actorId, reason });
     await expect(orchestrator.issueChannelChallenge(challengeId, { channel: 'email', methodId: factor.id })).rejects.toMatchObject({
       statusCode: 400,
     });
@@ -60,12 +60,12 @@ describe('full recovery under the default policy', () => {
     // A challenge that lists email anyway, as one issued by an earlier release does.
     const legacy = await challenges.issue({
       actor: { kind: 'user', actorId },
-      reason: 'full_recovery',
+      reason,
       eligibleChannels: [{ channel: 'email', methodId: factor.id }, { channel: 'recoveryCode' }],
     });
     await expect(orchestrator.issueChannelChallenge(legacy.challengeId, { channel: 'email', methodId: factor.id })).rejects.toMatchObject({
       statusCode: 403,
-      details: { reason: 'full_recovery_requires_recovery_code' },
+      details: { reason: `${reason}_requires_recovery_code` },
     });
     await challenges.attachChannelSelection(legacy.challengeId, { selectedChannel: 'email', channelChallengeId: 'sub-1' });
     await expect(
@@ -77,9 +77,9 @@ describe('full recovery under the default policy', () => {
   });
 
   it('is granted for a recovery code', async () => {
-    const { challengeId } = await orchestrator.initiateRecovery({ actorId, reason: 'full_recovery' });
+    const { challengeId } = await orchestrator.initiateRecovery({ actorId, reason });
     await expect(orchestrator.verifyChannel(challengeId, { channel: 'recoveryCode', code: 'AAAAA' })).resolves.toMatchObject({
-      grantedActions: expect.arrayContaining(['fullRecovery']),
+      grantedActions: expect.arrayContaining(['rebindMfaFactor']),
     });
   });
 
@@ -91,7 +91,7 @@ describe('full recovery under the default policy', () => {
     }
     ({ orchestrator } = build(new ApprovedPolicy()));
 
-    const { challengeId, eligibleChannels } = await orchestrator.initiateRecovery({ actorId, reason: 'full_recovery' });
+    const { challengeId, eligibleChannels } = await orchestrator.initiateRecovery({ actorId, reason });
     expect(eligibleChannels.map(item => item.channel)).toEqual(['email', 'recoveryCode']);
     await orchestrator.issueChannelChallenge(challengeId, { channel: 'email', methodId: factor.id });
     await expect(orchestrator.verifyChannel(challengeId, { channel: 'email', channelChallengeId: 'sub-1', code: '123456' })).resolves.toBeDefined();
