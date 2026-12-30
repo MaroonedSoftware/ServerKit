@@ -53,7 +53,8 @@ for dir in packages/*/; do
     echo "exists:   $name"
   else
     echo "publish:  $name (first publish)"
-    ( cd "$dir" && npm publish --access public )
+    # pnpm, not npm: only pnpm replaces `workspace:` and `catalog:` with real ranges.
+    ( cd "$dir" && pnpm publish --access public --no-git-checks )
   fi
 
   # 2. verify/fix trusted publisher: leave it alone if it already points at the

@@ -4,6 +4,96 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+catalogs:
+  default:
+    '@aws-sdk/client-s3':
+      specifier: ^3.1121.0
+      version: 3.1121.0
+    '@aws-sdk/client-secrets-manager':
+      specifier: ^3.1121.0
+      version: 3.1121.0
+    '@aws-sdk/lib-storage':
+      specifier: ^3.1121.0
+      version: 3.1121.0
+    '@aws-sdk/s3-request-presigner':
+      specifier: ^3.1121.0
+      version: 3.1121.0
+    '@koa/router':
+      specifier: ^15.7.0
+      version: 15.7.0
+    '@modelcontextprotocol/sdk':
+      specifier: ^1.32.0
+      version: 1.32.3
+    '@node-rs/argon2':
+      specifier: ^2.2.0
+      version: 2.2.0
+    '@types/koa':
+      specifier: ^3.0.3
+      version: 3.0.3
+    '@types/luxon':
+      specifier: ^3.7.5
+      version: 3.7.5
+    '@types/pg':
+      specifier: ^8.23.1
+      version: 8.23.1
+    '@types/type-is':
+      specifier: ^1.6.7
+      version: 1.6.7
+    deepmerge-ts:
+      specifier: ^8.0.2
+      version: 8.0.2
+    eslint:
+      specifier: ^10.17.0
+      version: 10.17.0
+    fast-json-stringify:
+      specifier: ^7.0.0
+      version: 7.0.1
+    fastify:
+      specifier: ^5.12.5
+      version: 5.12.10
+    injectkit:
+      specifier: ^1.7.1
+      version: 1.7.1
+    ioredis:
+      specifier: ^6.0.0
+      version: 6.0.0
+    koa:
+      specifier: ^3.3.1
+      version: 3.3.1
+    kysely:
+      specifier: ^0.29.5
+      version: 0.29.5
+    luxon:
+      specifier: ^3.7.2
+      version: 3.7.2
+    pg:
+      specifier: ^8.23.0
+      version: 8.23.1
+    prettier:
+      specifier: ^3.9.6
+      version: 3.9.6
+    rate-limiter-flexible:
+      specifier: ^11.2.0
+      version: 11.2.0
+    tsup:
+      specifier: ^8.5.1
+      version: 8.5.1
+    type-is:
+      specifier: ^2.1.0
+      version: 2.1.0
+    typescript:
+      specifier: 6.0.3
+      version: 6.0.3
+    vitest:
+      specifier: ^4.1.12
+      version: 4.1.12
+    yaml:
+      specifier: ^2.9.0
+      version: 2.9.1
+    zod:
+      specifier: ^4.6.6
+      version: 4.6.7
+
 importers:
 
   .:
@@ -18,28 +108,28 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(vitest@4.1.12)
       eslint:
-        specifier: ^10.17.0
+        specifier: 'catalog:'
         version: 10.17.0(jiti@2.7.0)
       knip:
         specifier: ^6.59.0
         version: 6.59.0
       prettier:
-        specifier: ^3.9.6
+        specifier: 'catalog:'
         version: 3.9.6
       tsup:
-        specifier: ^8.5.1
+        specifier: 'catalog:'
         version: 8.5.1(@swc/core@1.15.7)(jiti@2.7.0)(postcss@8.5.35)(typescript@6.0.3)(yaml@2.9.1)
       turbo:
         specifier: ^2.10.12
         version: 2.10.12
       typescript:
-        specifier: 6.0.3
+        specifier: 'catalog:'
         version: 6.0.3
       unplugin-swc:
         specifier: ^1.5.11
         version: 1.5.11(@swc/core@1.15.7)(esbuild@0.27.7)(rollup@4.71.1)(vite@7.3.8(@types/node@26.4.0)(jiti@2.7.0)(yaml@2.9.1))
       vitest:
-        specifier: ^4.1.12
+        specifier: 'catalog:'
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@26.4.0)(@vitest/coverage-v8@4.1.12)(vite@7.3.8(@types/node@26.4.0)(jiti@2.7.0)(yaml@2.9.1))
 
   apps/vscode-extension:
@@ -88,17 +178,17 @@ importers:
         specifier: workspace:*
         version: link:../logger
       deepmerge-ts:
-        specifier: ^8.0.2
+        specifier: 'catalog:'
         version: 8.0.2
       dotenv:
         specifier: ^17.4.2
         version: 17.4.2
       injectkit:
-        specifier: ^1.7.1
+        specifier: 'catalog:'
         version: 1.7.1
     devDependencies:
       '@aws-sdk/client-secrets-manager':
-        specifier: ^3.1121.0
+        specifier: 'catalog:'
         version: 3.1121.0
       '@google-cloud/secret-manager':
         specifier: ^7.0.0
@@ -110,14 +200,14 @@ importers:
         specifier: workspace:*
         version: link:../config-typescript
       '@types/pg':
-        specifier: ^8.23.1
+        specifier: 'catalog:'
         version: 8.23.1
       pg:
-        specifier: ^8.23.0
-        version: 8.23.0
+        specifier: 'catalog:'
+        version: 8.23.1
       yaml:
-        specifier: ^2.9.0
-        version: 2.9.0
+        specifier: 'catalog:'
+        version: 2.9.1
 
   packages/authentication:
     dependencies:
@@ -140,7 +230,7 @@ importers:
         specifier: workspace:*
         version: link:../utilities
       '@node-rs/argon2':
-        specifier: ^2.2.0
+        specifier: 'catalog:'
         version: 2.2.0
       '@zxcvbn-ts/core':
         specifier: ^4.2.0
@@ -155,19 +245,19 @@ importers:
         specifier: ^4.1.3
         version: 4.1.3
       deepmerge-ts:
-        specifier: ^8.0.2
+        specifier: 'catalog:'
         version: 8.0.2
       fido2-lib:
         specifier: ^3.5.9
         version: 3.5.9
       injectkit:
-        specifier: ^1.7.1
+        specifier: 'catalog:'
         version: 1.7.1
       jsonwebtoken:
         specifier: ^9.0.3
         version: 9.0.3
       luxon:
-        specifier: ^3.7.2
+        specifier: 'catalog:'
         version: 3.7.2
       openid-client:
         specifier: ^6.8.7
@@ -176,7 +266,7 @@ importers:
         specifier: ^1.5.4
         version: 1.5.4
       rate-limiter-flexible:
-        specifier: ^11.2.0
+        specifier: 'catalog:'
         version: 11.2.0
     devDependencies:
       '@repo/config-eslint':
@@ -189,7 +279,7 @@ importers:
         specifier: ^9.0.10
         version: 9.0.10
       '@types/luxon':
-        specifier: ^3.7.5
+        specifier: 'catalog:'
         version: 3.7.5
       '@types/qrcode':
         specifier: ^1.5.6
@@ -198,10 +288,10 @@ importers:
   packages/cache:
     dependencies:
       injectkit:
-        specifier: ^1.7.1
+        specifier: 'catalog:'
         version: 1.7.1
       luxon:
-        specifier: ^3.7.2
+        specifier: 'catalog:'
         version: 3.7.2
     devDependencies:
       '@repo/config-eslint':
@@ -211,10 +301,10 @@ importers:
         specifier: workspace:*
         version: link:../config-typescript
       '@types/luxon':
-        specifier: ^3.7.5
+        specifier: 'catalog:'
         version: 3.7.5
       ioredis:
-        specifier: ^6.0.0
+        specifier: 'catalog:'
         version: 6.0.0
 
   packages/comms:
@@ -226,7 +316,7 @@ importers:
         specifier: workspace:*
         version: link:../logger
       injectkit:
-        specifier: ^1.7.1
+        specifier: 'catalog:'
         version: 1.7.1
     devDependencies:
       '@repo/config-eslint':
@@ -242,7 +332,7 @@ importers:
         specifier: ^10.0.1
         version: 10.0.1(eslint@10.17.0(jiti@2.7.0))
       eslint:
-        specifier: ^10.17.0
+        specifier: 'catalog:'
         version: 10.17.0(jiti@2.7.0)
       eslint-config-prettier:
         specifier: ^10.1.8
@@ -263,7 +353,7 @@ importers:
         specifier: ^17.11.0
         version: 17.11.0
       typescript:
-        specifier: ^6.0.3
+        specifier: 'catalog:'
         version: 6.0.3
       typescript-eslint:
         specifier: ^8.68.0
@@ -283,10 +373,10 @@ importers:
         specifier: workspace:*
         version: link:../policies
       injectkit:
-        specifier: ^1.7.1
+        specifier: 'catalog:'
         version: 1.7.1
       luxon:
-        specifier: ^3.7.2
+        specifier: 'catalog:'
         version: 3.7.2
     devDependencies:
       '@maroonedsoftware/cache':
@@ -302,7 +392,7 @@ importers:
         specifier: workspace:*
         version: link:../config-typescript
       '@types/luxon':
-        specifier: ^3.7.5
+        specifier: 'catalog:'
         version: 3.7.5
 
   packages/encryption:
@@ -311,13 +401,13 @@ importers:
         specifier: workspace:*
         version: link:../errors
       '@node-rs/argon2':
-        specifier: ^2.2.0
+        specifier: 'catalog:'
         version: 2.2.0
       injectkit:
-        specifier: ^1.7.1
+        specifier: 'catalog:'
         version: 1.7.1
       luxon:
-        specifier: ^3.7.2
+        specifier: 'catalog:'
         version: 3.7.2
     devDependencies:
       '@repo/config-eslint':
@@ -327,7 +417,7 @@ importers:
         specifier: workspace:*
         version: link:../config-typescript
       '@types/luxon':
-        specifier: ^3.7.5
+        specifier: 'catalog:'
         version: 3.7.5
 
   packages/errors:
@@ -342,7 +432,7 @@ importers:
   packages/eventbus:
     dependencies:
       injectkit:
-        specifier: ^1.7.1
+        specifier: 'catalog:'
         version: 1.7.1
     devDependencies:
       '@repo/config-eslint':
@@ -373,10 +463,10 @@ importers:
         specifier: ^6.0.0
         version: 6.0.0
       injectkit:
-        specifier: ^1.7.1
+        specifier: 'catalog:'
         version: 1.7.1
       type-is:
-        specifier: ^2.1.0
+        specifier: 'catalog:'
         version: 2.1.0
     devDependencies:
       '@fastify/cors':
@@ -395,7 +485,7 @@ importers:
         specifier: workspace:*
         version: link:../zod
       '@modelcontextprotocol/sdk':
-        specifier: ^1.32.0
+        specifier: 'catalog:'
         version: 1.32.3(zod@4.6.7)
       '@repo/config-eslint':
         specifier: workspace:*
@@ -404,19 +494,19 @@ importers:
         specifier: workspace:*
         version: link:../config-typescript
       '@types/type-is':
-        specifier: ^1.6.7
+        specifier: 'catalog:'
         version: 1.6.7
       fast-json-stringify:
-        specifier: ^7.0.0
+        specifier: 'catalog:'
         version: 7.0.1
       fastify:
-        specifier: ^5.12.5
+        specifier: 'catalog:'
         version: 5.12.10
       rate-limiter-flexible:
-        specifier: ^11.2.0
+        specifier: 'catalog:'
         version: 11.2.0
       zod:
-        specifier: ^4.6.6
+        specifier: 'catalog:'
         version: 4.6.7
 
   packages/jobbroker:
@@ -428,10 +518,10 @@ importers:
         specifier: workspace:*
         version: link:../logger
       injectkit:
-        specifier: ^1.7.1
+        specifier: 'catalog:'
         version: 1.7.1
       luxon:
-        specifier: ^3.7.2
+        specifier: 'catalog:'
         version: 3.7.2
     devDependencies:
       '@electric-sql/pglite':
@@ -444,10 +534,10 @@ importers:
         specifier: workspace:*
         version: link:../config-typescript
       '@types/luxon':
-        specifier: ^3.7.5
+        specifier: 'catalog:'
         version: 3.7.5
       kysely:
-        specifier: ^0.29.5
+        specifier: 'catalog:'
         version: 0.29.5
       pg-boss:
         specifier: ^12.38.2
@@ -474,10 +564,10 @@ importers:
         specifier: ^10.0.1
         version: 10.0.1
       injectkit:
-        specifier: ^1.7.1
+        specifier: 'catalog:'
         version: 1.7.1
       luxon:
-        specifier: ^3.7.2
+        specifier: 'catalog:'
         version: 3.7.2
     devDependencies:
       '@maroonedsoftware/permissions':
@@ -499,25 +589,25 @@ importers:
         specifier: workspace:*
         version: link:../config-typescript
       '@types/luxon':
-        specifier: ^3.7.5
+        specifier: 'catalog:'
         version: 3.7.5
       '@types/pg':
-        specifier: ^8.23.1
+        specifier: 'catalog:'
         version: 8.23.1
       ioredis:
-        specifier: ^6.0.0
+        specifier: 'catalog:'
         version: 6.0.0
       kysely:
-        specifier: ^0.29.5
+        specifier: 'catalog:'
         version: 0.29.5
       pg:
-        specifier: ^8.23.0
-        version: 8.23.0
+        specifier: 'catalog:'
+        version: 8.23.1
       tsup:
-        specifier: ^8.5.1
+        specifier: 'catalog:'
         version: 8.5.1(@swc/core@1.15.7)(jiti@2.7.0)(postcss@8.5.35)(typescript@6.0.3)(yaml@2.9.1)
       vitest:
-        specifier: ^4.1.12
+        specifier: 'catalog:'
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@26.4.0)(@vitest/coverage-v8@4.1.12)(vite@7.3.8(@types/node@26.4.0)(jiti@2.7.0)(yaml@2.9.1))
 
   packages/koa:
@@ -535,14 +625,14 @@ importers:
         specifier: workspace:*
         version: link:../servercore
       injectkit:
-        specifier: ^1.7.1
+        specifier: 'catalog:'
         version: 1.7.1
     devDependencies:
       '@koa/cors':
         specifier: ^5.0.0
         version: 5.0.0
       '@koa/router':
-        specifier: ^15.7.0
+        specifier: 'catalog:'
         version: 15.7.0(koa@3.3.1)
       '@maroonedsoftware/appconfig':
         specifier: workspace:*
@@ -560,22 +650,22 @@ importers:
         specifier: workspace:*
         version: link:../config-typescript
       '@types/koa':
-        specifier: ^3.0.3
+        specifier: 'catalog:'
         version: 3.0.3
       '@types/koa__cors':
         specifier: ^5.0.1
         version: 5.0.1
       '@types/luxon':
-        specifier: ^3.7.5
+        specifier: 'catalog:'
         version: 3.7.5
       koa:
-        specifier: ^3.3.1
+        specifier: 'catalog:'
         version: 3.3.1
       luxon:
-        specifier: ^3.7.2
+        specifier: 'catalog:'
         version: 3.7.2
       rate-limiter-flexible:
-        specifier: ^11.2.0
+        specifier: 'catalog:'
         version: 11.2.0
 
   packages/kysely:
@@ -587,17 +677,17 @@ importers:
         specifier: workspace:*
         version: link:../utilities
       injectkit:
-        specifier: ^1.7.1
+        specifier: 'catalog:'
         version: 1.7.1
       kysely:
-        specifier: ^0.29.5
+        specifier: 'catalog:'
         version: 0.29.5
       luxon:
-        specifier: ^3.7.2
+        specifier: 'catalog:'
         version: 3.7.2
       pg:
-        specifier: ^8.23.0
-        version: 8.23.0
+        specifier: 'catalog:'
+        version: 8.23.1
     devDependencies:
       '@repo/config-eslint':
         specifier: workspace:*
@@ -606,16 +696,16 @@ importers:
         specifier: workspace:*
         version: link:../config-typescript
       '@types/luxon':
-        specifier: ^3.7.5
+        specifier: 'catalog:'
         version: 3.7.5
       '@types/pg':
-        specifier: ^8.23.1
+        specifier: 'catalog:'
         version: 8.23.1
 
   packages/logger:
     dependencies:
       injectkit:
-        specifier: ^1.7.1
+        specifier: 'catalog:'
         version: 1.7.1
     devDependencies:
       '@repo/config-eslint':
@@ -640,13 +730,13 @@ importers:
         specifier: workspace:*
         version: link:../policies
       '@modelcontextprotocol/sdk':
-        specifier: ^1.32.0
+        specifier: 'catalog:'
         version: 1.32.3(zod@4.6.7)
       injectkit:
-        specifier: ^1.7.1
+        specifier: 'catalog:'
         version: 1.7.1
       luxon:
-        specifier: ^3.7.2
+        specifier: 'catalog:'
         version: 3.7.2
     devDependencies:
       '@repo/config-eslint':
@@ -656,7 +746,7 @@ importers:
         specifier: workspace:*
         version: link:../config-typescript
       '@types/luxon':
-        specifier: ^3.7.5
+        specifier: 'catalog:'
         version: 3.7.5
 
   packages/multipart:
@@ -678,7 +768,7 @@ importers:
   packages/permissions:
     dependencies:
       zod:
-        specifier: ^4.6.6
+        specifier: 'catalog:'
         version: 4.6.7
     devDependencies:
       '@repo/config-eslint':
@@ -697,13 +787,13 @@ importers:
         specifier: ^17.5.0
         version: 17.5.0
       prettier:
-        specifier: ^3.9.6
+        specifier: 'catalog:'
         version: 3.9.6
       yaml:
-        specifier: ^2.9.0
-        version: 2.9.0
+        specifier: 'catalog:'
+        version: 2.9.1
       zod:
-        specifier: ^4.6.6
+        specifier: 'catalog:'
         version: 4.6.7
     devDependencies:
       '@repo/config-eslint':
@@ -719,10 +809,10 @@ importers:
         specifier: workspace:*
         version: link:../errors
       injectkit:
-        specifier: ^1.7.1
+        specifier: 'catalog:'
         version: 1.7.1
       luxon:
-        specifier: ^3.7.2
+        specifier: 'catalog:'
         version: 3.7.2
     devDependencies:
       '@repo/config-eslint':
@@ -732,7 +822,7 @@ importers:
         specifier: workspace:*
         version: link:../config-typescript
       '@types/luxon':
-        specifier: ^3.7.5
+        specifier: 'catalog:'
         version: 3.7.5
 
   packages/saml:
@@ -756,10 +846,10 @@ importers:
         specifier: ^0.8.15
         version: 0.8.15
       injectkit:
-        specifier: ^1.7.1
+        specifier: 'catalog:'
         version: 1.7.1
       luxon:
-        specifier: ^3.7.2
+        specifier: 'catalog:'
         version: 3.7.2
     devDependencies:
       '@repo/config-eslint':
@@ -769,7 +859,7 @@ importers:
         specifier: workspace:*
         version: link:../config-typescript
       '@types/luxon':
-        specifier: ^3.7.5
+        specifier: 'catalog:'
         version: 3.7.5
       xml-crypto:
         specifier: ^6.4.0
@@ -787,14 +877,14 @@ importers:
         specifier: workspace:*
         version: link:../logger
       injectkit:
-        specifier: ^1.7.1
+        specifier: 'catalog:'
         version: 1.7.1
       luxon:
-        specifier: ^3.7.2
+        specifier: 'catalog:'
         version: 3.7.2
     devDependencies:
       '@koa/router':
-        specifier: ^15.7.0
+        specifier: 'catalog:'
         version: 15.7.0(koa@3.3.1)
       '@maroonedsoftware/appconfig':
         specifier: workspace:*
@@ -812,19 +902,19 @@ importers:
         specifier: workspace:*
         version: link:../config-typescript
       '@types/koa':
-        specifier: ^3.0.3
+        specifier: 'catalog:'
         version: 3.0.3
       '@types/luxon':
-        specifier: ^3.7.5
+        specifier: 'catalog:'
         version: 3.7.5
       '@types/supertest':
         specifier: ^7.2.1
         version: 7.2.1
       fastify:
-        specifier: ^5.12.5
+        specifier: 'catalog:'
         version: 5.12.10
       koa:
-        specifier: ^3.3.1
+        specifier: 'catalog:'
         version: 3.3.1
       supertest:
         specifier: ^7.2.2
@@ -857,22 +947,22 @@ importers:
         specifier: ^2.1.0
         version: 2.1.0
       injectkit:
-        specifier: ^1.7.1
+        specifier: 'catalog:'
         version: 1.7.1
       luxon:
-        specifier: ^3.7.2
+        specifier: 'catalog:'
         version: 3.7.2
       qs:
         specifier: ^6.16.0
         version: 6.17.2
       rate-limiter-flexible:
-        specifier: ^11.2.0
+        specifier: 'catalog:'
         version: 11.2.0
       raw-body:
         specifier: ^4.0.0
         version: 4.0.0
       type-is:
-        specifier: ^2.1.0
+        specifier: 'catalog:'
         version: 2.1.0
     devDependencies:
       '@maroonedsoftware/serverfeed':
@@ -888,19 +978,19 @@ importers:
         specifier: ^2.0.4
         version: 2.0.4
       '@types/luxon':
-        specifier: ^3.7.5
+        specifier: 'catalog:'
         version: 3.7.5
       '@types/qs':
         specifier: ^6.15.1
         version: 6.15.1
       '@types/type-is':
-        specifier: ^1.6.7
+        specifier: 'catalog:'
         version: 1.6.7
 
   packages/serverfeed:
     dependencies:
       luxon:
-        specifier: ^3.7.2
+        specifier: 'catalog:'
         version: 3.7.2
     devDependencies:
       '@maroonedsoftware/logger':
@@ -913,7 +1003,7 @@ importers:
         specifier: workspace:*
         version: link:../config-typescript
       '@types/luxon':
-        specifier: ^3.7.5
+        specifier: 'catalog:'
         version: 3.7.5
 
   packages/slack:
@@ -931,10 +1021,10 @@ importers:
         specifier: ^8.1.1
         version: 8.1.1
       injectkit:
-        specifier: ^1.7.1
+        specifier: 'catalog:'
         version: 1.7.1
       luxon:
-        specifier: ^3.7.2
+        specifier: 'catalog:'
         version: 3.7.2
     devDependencies:
       '@maroonedsoftware/cache':
@@ -950,7 +1040,7 @@ importers:
         specifier: workspace:*
         version: link:../config-typescript
       '@types/luxon':
-        specifier: ^3.7.5
+        specifier: 'catalog:'
         version: 3.7.5
 
   packages/storage:
@@ -959,23 +1049,23 @@ importers:
         specifier: workspace:*
         version: link:../errors
       injectkit:
-        specifier: ^1.7.1
+        specifier: 'catalog:'
         version: 1.7.1
       luxon:
-        specifier: ^3.7.2
+        specifier: 'catalog:'
         version: 3.7.2
       mime-types:
         specifier: ^3.0.2
         version: 3.0.2
     devDependencies:
       '@aws-sdk/client-s3':
-        specifier: ^3.1121.0
+        specifier: 'catalog:'
         version: 3.1121.0
       '@aws-sdk/lib-storage':
-        specifier: ^3.1121.0
+        specifier: 'catalog:'
         version: 3.1121.0(@aws-sdk/client-s3@3.1121.0)
       '@aws-sdk/s3-request-presigner':
-        specifier: ^3.1121.0
+        specifier: 'catalog:'
         version: 3.1121.0
       '@google-cloud/storage':
         specifier: ^8.4.0
@@ -987,7 +1077,7 @@ importers:
         specifier: workspace:*
         version: link:../config-typescript
       '@types/luxon':
-        specifier: ^3.7.5
+        specifier: 'catalog:'
         version: 3.7.5
       '@types/mime-types':
         specifier: ^3.0.1
@@ -1005,7 +1095,7 @@ importers:
         specifier: workspace:*
         version: link:../policies
       injectkit:
-        specifier: ^1.7.1
+        specifier: 'catalog:'
         version: 1.7.1
     devDependencies:
       '@maroonedsoftware/cache':
@@ -1021,19 +1111,19 @@ importers:
         specifier: workspace:*
         version: link:../config-typescript
       '@types/luxon':
-        specifier: ^3.7.5
+        specifier: 'catalog:'
         version: 3.7.5
       luxon:
-        specifier: ^3.7.2
+        specifier: 'catalog:'
         version: 3.7.2
 
   packages/telemetry:
     dependencies:
       injectkit:
-        specifier: ^1.7.1
+        specifier: 'catalog:'
         version: 1.7.1
       luxon:
-        specifier: ^3.7.2
+        specifier: 'catalog:'
         version: 3.7.2
     devDependencies:
       '@opentelemetry/api':
@@ -1061,13 +1151,13 @@ importers:
         specifier: workspace:*
         version: link:../config-typescript
       '@types/luxon':
-        specifier: ^3.7.5
+        specifier: 'catalog:'
         version: 3.7.5
       google-auth-library:
         specifier: ^10.9.1
         version: 10.9.1
       kysely:
-        specifier: ^0.29.5
+        specifier: 'catalog:'
         version: 0.29.5
 
   packages/utilities:
@@ -1091,7 +1181,7 @@ importers:
         specifier: workspace:*
         version: link:../policies
       injectkit:
-        specifier: ^1.7.1
+        specifier: 'catalog:'
         version: 1.7.1
     devDependencies:
       '@maroonedsoftware/cache':
@@ -1107,10 +1197,10 @@ importers:
         specifier: workspace:*
         version: link:../config-typescript
       '@types/luxon':
-        specifier: ^3.7.5
+        specifier: 'catalog:'
         version: 3.7.5
       luxon:
-        specifier: ^3.7.2
+        specifier: 'catalog:'
         version: 3.7.2
 
   packages/zod:
@@ -1119,7 +1209,7 @@ importers:
         specifier: workspace:*
         version: link:../errors
       zod:
-        specifier: ^4.6.6
+        specifier: 'catalog:'
         version: 4.6.7
     devDependencies:
       '@repo/config-eslint':
@@ -1129,7 +1219,7 @@ importers:
         specifier: workspace:*
         version: link:../config-typescript
       fast-json-stringify:
-        specifier: ^7.0.0
+        specifier: 'catalog:'
         version: 7.0.1
 
 packages:
@@ -2120,6 +2210,7 @@ packages:
   '@koa/router@15.7.0':
     resolution: {integrity: sha512-WaAlk4TOl/O0rhTpOR0l052gz03syPMmI6Pe2gd7v3ubjfv5UcSGcnb0Y/J5NNC/ln+5FiUqPJTc/a15I+XqAA==}
     engines: {node: '>= 20'}
+    deprecated: 'Security: before 15.7.2, middleware added with router.use() (such as an auth check) can be skipped by a router prefix, a route path, or the case or percent-encoding of a request, and a nested router ignores its host option. Upgrade to 15.7.2 or later: https://github.com/koajs/router/security/advisories'
     peerDependencies:
       koa: ^2.0.0 || ^3.0.0
 
@@ -2225,13 +2316,6 @@ packages:
   '@napi-rs/keyring@1.3.0':
     resolution: {integrity: sha512-WrOw/bcXm0f9qHkumlT1QlArXSTWqaY9sunsDpOk+yCCorCKMxvWT/a3xko4EYHVdeZoh00yI2TydXn6eyICDA==}
     engines: {node: '>= 10'}
-
-  '@napi-rs/lzma-linux-x64-gnu@1.5.1':
-    resolution: {integrity: sha512-oTXEIha4SsuXdTA4Iyskj0kpdx2yVXdhd75c2v3xGrHFfVMsbhTPZU/nMPL4sWKo4pBHm3aucLaqGlF696dTyQ==}
-    engines: {node: ^22.20 || ^24.12 || >=25}
-    cpu: [x64]
-    os: [linux]
-    libc: [glibc]
 
   '@napi-rs/wasm-runtime@1.1.5':
     resolution: {integrity: sha512-AWPoBRJ9tsnVhor4sjO7rkni+7p+2IAEFj6cx06UgP10jkQHqay/36uRV/bFkgrh18D9vb4cr8Q0Pthskgzy+Q==}
@@ -2787,19 +2871,9 @@ packages:
       rollup:
         optional: true
 
-  '@rollup/rollup-android-arm-eabi@4.63.1':
-    resolution: {integrity: sha512-UZ8sUxPTiHWYX9QNdJedb1kDZSpS1t/VPWBWGSgqHNi9w3Cu6IXvu2mzbhiTiPvtrqgTQJ+zqiAq2iPIPilpaQ==}
-    cpu: [arm]
-    os: [android]
-
   '@rollup/rollup-android-arm-eabi@4.71.1':
     resolution: {integrity: sha512-fjrqCsxCK3mDnavo+hryrEbNpQFq2OzxPdYRPbJMnZ6462VKyv2Y+z8fWh/CZq+ET/vFmluDCRn8qkxt3ZpPUQ==}
     cpu: [arm]
-    os: [android]
-
-  '@rollup/rollup-android-arm64@4.63.1':
-    resolution: {integrity: sha512-cQ4nFQABN5cDvDpbvJ7bMStCpnaVxynZrRMfUJYgxcIk9Sh54FIO1vtfkg0B69REjER77ioZ/ov+eAApx/KmLQ==}
-    cpu: [arm64]
     os: [android]
 
   '@rollup/rollup-android-arm64@4.71.1':
@@ -2812,19 +2886,9 @@ packages:
     cpu: [x64]
     os: [android]
 
-  '@rollup/rollup-darwin-arm64@4.63.1':
-    resolution: {integrity: sha512-FQNqd1lRy/0QhDk3xeRIkSBiCpXCiDnZO3YLVdcDKN1UBiKToNftCzcXYNLshmPDUMlu2TdeS8tGcsU6f3YF1Q==}
-    cpu: [arm64]
-    os: [darwin]
-
   '@rollup/rollup-darwin-arm64@4.71.1':
     resolution: {integrity: sha512-FHyAoBKingANmbD/b0Wjq9MxK4oy3x2j/0ewMthgyG06A44gb7h+BZIVw34hmSvlJdmjxYUWgHfqYSSzw6fqRQ==}
     cpu: [arm64]
-    os: [darwin]
-
-  '@rollup/rollup-darwin-x64@4.63.1':
-    resolution: {integrity: sha512-pvD16V939D3CloK0+qikpGaxiPrDUXTe7Y5cWOMkMSy7m1cawa8EGy/kXYi/G/cKAC4HDAbSnzCIk1WmsoOKXg==}
-    cpu: [x64]
     os: [darwin]
 
   '@rollup/rollup-darwin-x64@4.71.1':
@@ -2832,19 +2896,9 @@ packages:
     cpu: [x64]
     os: [darwin]
 
-  '@rollup/rollup-freebsd-arm64@4.63.1':
-    resolution: {integrity: sha512-pcFGeL2345VwdTnJhA6zLbew+YgWB0qBG2+dMtXjCicf6+rm6kO6cOoh5VnTe0ZMrMRgRyuHmCJxZWrIdzYuOw==}
-    cpu: [arm64]
-    os: [freebsd]
-
   '@rollup/rollup-freebsd-arm64@4.71.1':
     resolution: {integrity: sha512-/xJZcBAzP+H60LJ4OjZDvsGUoPsDvGgLsabetXTxyiE7uyPSFEM58A0wCQVIWCBL3093xqQ3WQ+m0tVl4PvdrA==}
     cpu: [arm64]
-    os: [freebsd]
-
-  '@rollup/rollup-freebsd-x64@4.63.1':
-    resolution: {integrity: sha512-mRJlqSRulVzcKq/LKA6ICSIc3K/l4fzlVn/gePn2nXIHy8seRi5z/eeRE0d/XMBxcMldiXtQTSpRj0tkkC3g8Q==}
-    cpu: [x64]
     os: [freebsd]
 
   '@rollup/rollup-freebsd-x64@4.71.1':
@@ -2852,23 +2906,11 @@ packages:
     cpu: [x64]
     os: [freebsd]
 
-  '@rollup/rollup-linux-arm-gnueabihf@4.63.1':
-    resolution: {integrity: sha512-YDUNvVM85TI3g/1OpnqKP1h4NeW/j64DfWMf+G3M809xNk1bJSnpFp4sh83NpmVE5DXnkh8ULor4LTVZKoYLHw==}
-    cpu: [arm]
-    os: [linux]
-    libc: [glibc]
-
   '@rollup/rollup-linux-arm-gnueabihf@4.71.1':
     resolution: {integrity: sha512-b3Ac6ceH7MONNLygO0hFACEfm+t4hfquu3Qo9i+Bq34l0Gg1zffBdcut639wx4UhISLnzr+wAN3BmmsWSJcYXw==}
     cpu: [arm]
     os: [linux]
     libc: [glibc]
-
-  '@rollup/rollup-linux-arm-musleabihf@4.63.1':
-    resolution: {integrity: sha512-7Mcn71p9ZuQFAj+h+dhQXy/yeLePRS2yKRnmW1DijA9thKO5qap0GNOIQK4yQ6iP3SU0Mrb/yWo8h8vgRba8lw==}
-    cpu: [arm]
-    os: [linux]
-    libc: [musl]
 
   '@rollup/rollup-linux-arm-musleabihf@4.71.1':
     resolution: {integrity: sha512-ehe7bdOI3lF+t0A1MBfKmfJeB1MsA/+iu7NIGwijFRxfXHD018sfnpTSczhlejfeD5gor40jmgxveBdoaXxL4w==}
@@ -2876,23 +2918,11 @@ packages:
     os: [linux]
     libc: [musl]
 
-  '@rollup/rollup-linux-arm64-gnu@4.63.1':
-    resolution: {integrity: sha512-4YiLQTX6U4CSl0L9cluep9A9W6UmTfqBDc2/CH6wlu54pl4E7Jn3cOD8oxzvBDEGk/JMKgJ47C8g+radF7mwvg==}
-    cpu: [arm64]
-    os: [linux]
-    libc: [glibc]
-
   '@rollup/rollup-linux-arm64-gnu@4.71.1':
     resolution: {integrity: sha512-6Iwen4xKerrzWHUwwyxIERx8YiPce3KXD0buLNrhyx+ErEFBXS7B/c3sMA5q6C2LBy+Qh3G7SgN7wbWgN5QiOQ==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
-
-  '@rollup/rollup-linux-arm64-musl@4.63.1':
-    resolution: {integrity: sha512-2ra8F7w8OquwZN9z2/fKFnli69wa8PLwaVzRMIPGb13ByMJwC28Fbp8YcVGoUhlYMTt7j5j9bNgpysrN2UM+vw==}
-    cpu: [arm64]
-    os: [linux]
-    libc: [musl]
 
   '@rollup/rollup-linux-arm64-musl@4.71.1':
     resolution: {integrity: sha512-NA+pAfbiFwYlME7qE/BHKWht7/y3wCxpkwSmiJ5OW2+Ofux2hY0smWbSye42Dby8CggXHIDzghUfcI3cvjtSbg==}
@@ -2900,23 +2930,11 @@ packages:
     os: [linux]
     libc: [musl]
 
-  '@rollup/rollup-linux-loong64-gnu@4.63.1':
-    resolution: {integrity: sha512-Sy20ncyhjmBP0Ml+UvQbimjlk6VFgjW5uNP+qqwHB00mTE8Bl2C1TuHTlRwK2YoXeZbee5lP2XevBWVkAQAtSQ==}
-    cpu: [loong64]
-    os: [linux]
-    libc: [glibc]
-
   '@rollup/rollup-linux-loong64-gnu@4.71.1':
     resolution: {integrity: sha512-uJxkfNn9TprNzxdvn1E/0oaYzpAkeu9EfIGK6wsAiZj13Xc0neV3/pyBfGkXfF/Ay+le7qBjfhSMVk/V15X9Xw==}
     cpu: [loong64]
     os: [linux]
     libc: [glibc]
-
-  '@rollup/rollup-linux-loong64-musl@4.63.1':
-    resolution: {integrity: sha512-noITLp8oNjYliPnGWmLyelIHwULGqbHloQHGw1rtxbWhTuWooRpnZarZQJ1y9EUC4szuCusCc+HEpUtxpIwYvA==}
-    cpu: [loong64]
-    os: [linux]
-    libc: [musl]
 
   '@rollup/rollup-linux-loong64-musl@4.71.1':
     resolution: {integrity: sha512-Tzs+MKtKCwKcHLw1Sd3iRJxK3Lb2dqjbkhA2BPvTjph/UvRBhUwqOjo3hzLxT7j2gh87f1G72JGP0kD6x4KH6w==}
@@ -2924,23 +2942,11 @@ packages:
     os: [linux]
     libc: [musl]
 
-  '@rollup/rollup-linux-ppc64-gnu@4.63.1':
-    resolution: {integrity: sha512-hlxxXd+F1mWiAcaFR7Sv9ZQT6m6UfI8+Vy/kFJzztq2pDMU/0wZ9sish0iszNZvsQDo8Gc0i5yuFEOz5dDf6fA==}
-    cpu: [ppc64]
-    os: [linux]
-    libc: [glibc]
-
   '@rollup/rollup-linux-ppc64-gnu@4.71.1':
     resolution: {integrity: sha512-b8RrQWKF917qd6tiViqEiIJcEEKHKEoHhaErAwgCdyifYRmAZLG/FWyYGyTas0h6Q1lrU1OuSXqQLL1AzY544g==}
     cpu: [ppc64]
     os: [linux]
     libc: [glibc]
-
-  '@rollup/rollup-linux-ppc64-musl@4.63.1':
-    resolution: {integrity: sha512-EF7OpqQTQ/BvGqLzUi4rEHuagCV9MugAUXSHemwPW5vxZ75RR+jxO/2j95Ph2dalMpFHSVECjRoioHZgA9zOYA==}
-    cpu: [ppc64]
-    os: [linux]
-    libc: [musl]
 
   '@rollup/rollup-linux-ppc64-musl@4.71.1':
     resolution: {integrity: sha512-VVndaQZhb1ZSOuh/GeHqyRVJJ+ThYkLfY+drKgOuN6cMo1HTBcbLp5o5QiOXcIA87OpcHqqSLJjhOwKXaDSPVw==}
@@ -2948,23 +2954,11 @@ packages:
     os: [linux]
     libc: [musl]
 
-  '@rollup/rollup-linux-riscv64-gnu@4.63.1':
-    resolution: {integrity: sha512-wQO3JesW9PRkwlabQ27y7sPfVOOTLRG73I4F2UYHG5PXun3J9U3y+b7ezVKSYbsvSKGQ1k1cq8Qlun4C9kLt3w==}
-    cpu: [riscv64]
-    os: [linux]
-    libc: [glibc]
-
   '@rollup/rollup-linux-riscv64-gnu@4.71.1':
     resolution: {integrity: sha512-LehnrnI6x2L3afZPZltECU5TBDLR8SDqJ9HcgC2C9dsdDUZsaQUhcMiihSt0c13NLSmhStgA7ENT/jn1nMG8Kw==}
     cpu: [riscv64]
     os: [linux]
     libc: [glibc]
-
-  '@rollup/rollup-linux-riscv64-musl@4.63.1':
-    resolution: {integrity: sha512-ouAGwhO6wHRXdnOVCOsB0tRFkA7nhNB2Nwax6oECXN0YiN8EYUTBAOudADOB1PI+yDL61TeNx/u7MVCzksNbkQ==}
-    cpu: [riscv64]
-    os: [linux]
-    libc: [musl]
 
   '@rollup/rollup-linux-riscv64-musl@4.71.1':
     resolution: {integrity: sha512-20fj2AMKQkY20lD4aS12UndiHHAoruJLRPzeGWAOjXWC7OAMNpXkC3Q1bX9vc2KaoHY7z9URHY0lahp5PEGBTg==}
@@ -2972,21 +2966,9 @@ packages:
     os: [linux]
     libc: [musl]
 
-  '@rollup/rollup-linux-s390x-gnu@4.63.1':
-    resolution: {integrity: sha512-q2R38Sn+1J8RxhfJ+T54wSWmyKXWec+9jgDfqO2AtArEqHO5R2aeayp5H5OYLr5UYDVGsVaZPEFUooMhYCdz5A==}
-    cpu: [s390x]
-    os: [linux]
-    libc: [glibc]
-
   '@rollup/rollup-linux-s390x-gnu@4.71.1':
     resolution: {integrity: sha512-HyuWTKxamkXkIsl3tubGd+lrxr3popiJ3v96hYBCHLPTbwGymjVD4d/TC5I6K61R9nxX74L92heFu0lub0s6uA==}
     cpu: [s390x]
-    os: [linux]
-    libc: [glibc]
-
-  '@rollup/rollup-linux-x64-gnu@4.63.1':
-    resolution: {integrity: sha512-gfI5T24WLLuFfSKw7Go/zDXjAAV0fny0swTaDv+WjK7vqcw4cRhFfdsyKL1n+ukI+ooBxn3bVQnyrn06WpI50w==}
-    cpu: [x64]
     os: [linux]
     libc: [glibc]
 
@@ -2996,51 +2978,25 @@ packages:
     os: [linux]
     libc: [glibc]
 
-  '@rollup/rollup-linux-x64-musl@4.63.1':
-    resolution: {integrity: sha512-4h6XqthmB4Hspji84wvgk+ElodTsGj+dbZqHJHHtKxj4mYq0ANSEEPX9ys3moJueqsRjwpaJYH7874Itwnj2ow==}
-    cpu: [x64]
-    os: [linux]
-    libc: [musl]
-
   '@rollup/rollup-linux-x64-musl@4.71.1':
     resolution: {integrity: sha512-XnU6zgMUGg/Wz17ByU7nvBv2ZZ+ckf4dbjlNHf6VoQGOq/B3/w27KOCE9tAHNdnmV79YnfNpxQc1f8bq34k3Ow==}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@rollup/rollup-openbsd-x64@4.63.1':
-    resolution: {integrity: sha512-dlfCOa87o1VAYegLQ9EKilx2JCeRofiyPGhTCmqnuXZ6bMPiycO1rq1+sKoulAp7pGLIsTIw+1x5R+zgh5LhhA==}
-    cpu: [x64]
-    os: [openbsd]
-
   '@rollup/rollup-openbsd-x64@4.71.1':
     resolution: {integrity: sha512-zXNu7ZFZpjvGblDH2urAm9Ued6wgY7lULgJ6iQQXljIuT96MkR7aouORtKhq873VWoNwzEMfIA3l2aD9fKSJPQ==}
     cpu: [x64]
     os: [openbsd]
-
-  '@rollup/rollup-openharmony-arm64@4.63.1':
-    resolution: {integrity: sha512-cjkLbOlfcm3QGhMM1J5zaZjsw1GggbN6rw9UTSSRrPrR1KkcXnN7Uq9rPw34xImQ9VOY9GN+6u2Zj80B9ptkcw==}
-    cpu: [arm64]
-    os: [openharmony]
 
   '@rollup/rollup-openharmony-arm64@4.71.1':
     resolution: {integrity: sha512-qOCv9tnXy1SMLkojF1h4hLTZB02CorS3mKzN+a7/q5g7iqZBdVTXzlDk/6yPzvJdaMmamRGLnc+O5kx9ulmcPQ==}
     cpu: [arm64]
     os: [openharmony]
 
-  '@rollup/rollup-win32-arm64-msvc@4.63.1':
-    resolution: {integrity: sha512-Li1KdUnWGE4N3e1F/B4RTB1ms+nG4WBgjByO46pkeBVX/2UBsY53xf5vK9WygVmnH3RwncIST7lkSdLSY6P9lg==}
-    cpu: [arm64]
-    os: [win32]
-
   '@rollup/rollup-win32-arm64-msvc@4.71.1':
     resolution: {integrity: sha512-VDXSfAHbFtFCVAUSxktlj5fjQEjoEfyp4+waR1t/AGV71hJrm/EFT2q2GwExhS7MZ7nFljMPZnld/WBTKBXePQ==}
     cpu: [arm64]
-    os: [win32]
-
-  '@rollup/rollup-win32-ia32-msvc@4.63.1':
-    resolution: {integrity: sha512-t4ZYOSoLTgwhuFMrmTMLx/+i1DQVK7HYqMc6kY46EApwi8X0nIVphzdNoThU3xt6n+N5urG1/gxBdCaKDLavfg==}
-    cpu: [ia32]
     os: [win32]
 
   '@rollup/rollup-win32-ia32-msvc@4.71.1':
@@ -3048,18 +3004,8 @@ packages:
     cpu: [ia32]
     os: [win32]
 
-  '@rollup/rollup-win32-x64-gnu@4.63.1':
-    resolution: {integrity: sha512-RgroPfMmKlD1RzSDxvwgcPiy2HNQKoYV7OmwIXDsk73uKW5t6B/V8KIy27SMv/FNXFo/oSBtWc9J0X7t91ezZg==}
-    cpu: [x64]
-    os: [win32]
-
   '@rollup/rollup-win32-x64-gnu@4.71.1':
     resolution: {integrity: sha512-1/uH2o6WnCEvlNDy58H1bxR6MCFECfBxKPTenBgnVoG5EhC15xjsRYiDri+lnZXdxLMNJ2pSEDH85tML5S9WAA==}
-    cpu: [x64]
-    os: [win32]
-
-  '@rollup/rollup-win32-x64-msvc@4.63.1':
-    resolution: {integrity: sha512-at8QVep6S3h5Y6gSbdGU06bRY5WJkf6WUduM9YtvYMbYhB1MOFfUgc6kehitQXzOtMSaT70q7f9ydPhpqu821w==}
     cpu: [x64]
     os: [win32]
 
@@ -3114,6 +3060,9 @@ packages:
   '@smithy/core@3.33.3':
     resolution: {integrity: sha512-CsOeKq/9kA3y6VJHt+/+VTCtBaxJ4OTFpgrjIUhPpDIKxBci1k2bJaQASF2h/ELWrulGp+t97DZ0mevfAD8idg==}
     engines: {node: '>=18.0.0'}
+    deprecated: |-
+      Deprecated due to a bug in custom logger data redaction. Upgrade to the latest version. If you used a custom logger with this
+        version, review your logs and rotate any credentials or other secrets. See https://github.com/aws/aws-sdk-js-v3/issues/8393.
 
   '@smithy/credential-provider-imds@4.5.2':
     resolution: {integrity: sha512-A9uSdn72ozbRUSit0eib0TW7nXuNPlaeM0zcGkJ+nE6tFcSDbnmtwoxbTCFBukVQcszDAyvsd7+rTduPTXpygg==}
@@ -4045,10 +3994,6 @@ packages:
 
   emoji-regex@8.0.0:
     resolution: {integrity: sha512-MSjYzcWNOA0ewAHpz0MxpYFvwg6yjy1NG3xteoqz644VCo/RPgnr1/GGt+ic3iJTzQ8Eu3TdM14SawnVUmGE6A==}
-
-  encodeurl@2.0.0:
-    resolution: {integrity: sha512-Q0n9HRi4m6JuGIV1eFlmvJB7ZEVxu93IrMyiMsGC0lrMJMWzRgx6WGquyfQgZVb31vhGgXnfmPNNXmxnOkRBrg==}
-    engines: {node: '>= 0.8'}
 
   encodeurl@2.0.3:
     resolution: {integrity: sha512-mIteYONiEfc4xWf2F1WXovh1c8npzS00vNeiUPdwFF+QlVJni+gNvpQltLMQhob8rew/bWWc/bGTuUr0EUGt0w==}
@@ -5250,14 +5195,8 @@ packages:
     peerDependencies:
       '@opentelemetry/api': ^1.9.0
 
-  pg-cloudflare@1.4.0:
-    resolution: {integrity: sha512-Vo7z/6rrQYxpNRylp4Tlob2elzbh+N/MOQbxFVWCxS7oEx6jF53GTJFxK2WWpKuBRkmiin4Mt+xofFDjx09R0A==}
-
   pg-cloudflare@1.4.1:
     resolution: {integrity: sha512-6PQbsFWZcp9EmJEwy5cGQ2La+AMWpP46lgbb8X+U/XsHIUweYDNCpeuKck5RxL2MdVFi7krbbEi5nX4Zh7JhrQ==}
-
-  pg-connection-string@2.14.0:
-    resolution: {integrity: sha512-XwWDGcLRGCXAR8F/AM5bG7Q+A3Wm2s6QeEjlOKZLlH3UYcguiqCWKyWXVag5TLTIjR7oOJUY8kcADaZgWPyLeg==}
 
   pg-connection-string@2.14.1:
     resolution: {integrity: sha512-qR3kGNPBLpCNtz0evbKA0Y/MRFXwSSdT+pTJvYp/bXTcReZbvX1kzF0IyTc1QnxqF7AZbOeBhNL8R5mYQZV/MA==}
@@ -5271,24 +5210,12 @@ packages:
     peerDependencies:
       pg: '>=8.0'
 
-  pg-protocol@1.16.0:
-    resolution: {integrity: sha512-sILXutLVjCLjcDuOmvhX5e2Z4cS5qG/6Bu3VkpFwdf/633ElGLpEh9bgmuI5I4sqKqkifQiGyiCcx1HdtrK7tg==}
-
   pg-protocol@1.16.1:
     resolution: {integrity: sha512-p9VOFMiHB/ZbJATetbg+99PxssTVSQRnyuPSQ67mN1+1KBOjZaZ83ZQzltnxPhJwSsC3nwVjJ10DVJlerbFzLg==}
 
   pg-types@2.2.0:
     resolution: {integrity: sha512-qTAAlrEsl8s4OiEQY69wDvcMIdQN6wdz5ojQiOy6YRMuynxenON0O5oCpJI6lshc6scgAY8qvJ2On/p+CXY0GA==}
     engines: {node: '>=4'}
-
-  pg@8.23.0:
-    resolution: {integrity: sha512-Ip2EQCngowJLGOfCwkFhPXU7/ljlhn6Rxlmy4XYfL2Y+vyRM59+8uR2xqRWKdYmbXmxCFOAmKxBuSUCdF34qLg==}
-    engines: {node: '>= 16.0.0'}
-    peerDependencies:
-      pg-native: '>=3.0.1'
-    peerDependenciesMeta:
-      pg-native:
-        optional: true
 
   pg@8.23.1:
     resolution: {integrity: sha512-aL96AHANtWjPLDOLqnhx+ngp9+UK7ETEU8VJrDCGvsSSi/mGLcWYsS6Herg7lmaBJe4uwrfqsa7gTEFaSizDoQ==}
@@ -5549,11 +5476,6 @@ packages:
 
   rfdc@1.4.1:
     resolution: {integrity: sha512-q1b3N5QkRUWUl7iyylaaj3kOpIT0N2i9MqIEQXP73GVsN9cw3fdx8X63cEmWhJGi2PPCF23Ijp7ktmd39rawIA==}
-
-  rollup@4.63.1:
-    resolution: {integrity: sha512-3Df9jsstwhccuEfmAMi9l8XUh/GOkVObmFTU7CCVBysEbcOZLl84jCtaAZMcPiMz2EGKsATzQcU+Xr3n/wU6cg==}
-    engines: {node: '>=18.0.0', npm: '>=8.0.0'}
-    hasBin: true
 
   rollup@4.71.1:
     resolution: {integrity: sha512-5Wu/klxqKQmw8Nm0fihfD8bLQjvHMxaqp1sfJlfWg1mMkKpHcvxeBte2r3Jl1H9Dedm+BheVRtF6Arfsy0+0AQ==}
@@ -5855,10 +5777,6 @@ packages:
 
   tinyexec@0.3.2:
     resolution: {integrity: sha512-KQQR9yN7R5+OSwaK0XQoj22pwHoTlgYqmUscPYoknOoWCWfj/5/ABTMRi69FrKU5ffPVh5QcFikpWJI/P1ocHA==}
-
-  tinyexec@1.3.0:
-    resolution: {integrity: sha512-QKAl9m8gWWGHV8jZcPeym6j+XULi6tOf1mT83WYJ4Lk2ytW/uwAWkrP0uFsdoYMdueVJ0qs26wZ+23xeB4ibNQ==}
-    engines: {node: '>=18'}
 
   tinyexec@1.6.0:
     resolution: {integrity: sha512-0NVlXz0MHQ2c6UkCEgasj3w0M8hMj3KBF1Gy35yH0yJtOowfcoRj3pei9jZYJz5a4Z4MMLL/S7/5d2Tg0fX4Cw==}
@@ -6291,11 +6209,6 @@ packages:
   yallist@4.0.0:
     resolution: {integrity: sha512-3wdGidZyq5PB084XLES5TpOSRA3wjXAlIWMhum2kRcv/41Sn2emQ0dycQW4uZXLejwKvg6EsvbdlVL+FYEct7A==}
 
-  yaml@2.9.0:
-    resolution: {integrity: sha512-2AvhNX3mb8zd6Zy7INTtSpl1F15HW6Wnqj0srWlkKLcpYl/gMIMJiyuGq2KeI2YFxUPjdlB+3Lc10seMLtL4cA==}
-    engines: {node: '>= 14.6'}
-    hasBin: true
-
   yaml@2.9.1:
     resolution: {integrity: sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==}
     engines: {node: '>= 14.6'}
@@ -6354,7 +6267,7 @@ snapshots:
       '@aws-sdk/types': 3.974.5
       '@smithy/core': 3.33.3
       '@smithy/types': 4.17.2
-      tslib: 2.8.1
+      tslib: 2.9.1
 
   '@aws-sdk/client-s3@3.1121.0':
     dependencies:
@@ -6368,7 +6281,7 @@ snapshots:
       '@smithy/fetch-http-handler': 5.7.2
       '@smithy/node-http-handler': 4.11.3
       '@smithy/types': 4.17.2
-      tslib: 2.8.1
+      tslib: 2.9.1
 
   '@aws-sdk/client-secrets-manager@3.1121.0':
     dependencies:
@@ -6379,7 +6292,7 @@ snapshots:
       '@smithy/fetch-http-handler': 5.7.2
       '@smithy/node-http-handler': 4.11.3
       '@smithy/types': 4.17.2
-      tslib: 2.8.1
+      tslib: 2.9.1
 
   '@aws-sdk/core@3.977.9':
     dependencies:
@@ -6390,7 +6303,7 @@ snapshots:
       '@smithy/signature-v4': 5.7.3
       '@smithy/types': 4.17.2
       bowser: 2.14.1
-      tslib: 2.8.1
+      tslib: 2.9.1
 
   '@aws-sdk/credential-provider-env@3.972.70':
     dependencies:
@@ -6447,7 +6360,7 @@ snapshots:
       '@smithy/core': 3.33.3
       '@smithy/credential-provider-imds': 4.5.2
       '@smithy/types': 4.17.2
-      tslib: 2.8.1
+      tslib: 2.9.1
 
   '@aws-sdk/credential-provider-process@3.972.70':
     dependencies:
@@ -6484,7 +6397,7 @@ snapshots:
       buffer: 5.6.0
       events: 3.3.0
       stream-browserify: 3.0.0
-      tslib: 2.8.1
+      tslib: 2.9.1
 
   '@aws-sdk/middleware-sdk-s3@3.972.75':
     dependencies:
@@ -6493,7 +6406,7 @@ snapshots:
       '@aws-sdk/types': 3.974.5
       '@smithy/core': 3.33.3
       '@smithy/types': 4.17.2
-      tslib: 2.8.1
+      tslib: 2.9.1
 
   '@aws-sdk/nested-clients@3.997.44':
     dependencies:
@@ -6513,14 +6426,14 @@ snapshots:
       '@aws-sdk/types': 3.974.5
       '@smithy/core': 3.33.3
       '@smithy/types': 4.17.2
-      tslib: 2.8.1
+      tslib: 2.9.1
 
   '@aws-sdk/signature-v4-multi-region@3.996.46':
     dependencies:
       '@aws-sdk/types': 3.974.5
       '@smithy/signature-v4': 5.7.3
       '@smithy/types': 4.17.2
-      tslib: 2.8.1
+      tslib: 2.9.1
 
   '@aws-sdk/token-providers@3.1116.0':
     dependencies:
@@ -6534,7 +6447,7 @@ snapshots:
   '@aws-sdk/types@3.974.5':
     dependencies:
       '@smithy/types': 4.17.2
-      tslib: 2.8.1
+      tslib: 2.9.1
 
   '@aws-sdk/xml-builder@3.972.40':
     dependencies:
@@ -6840,7 +6753,7 @@ snapshots:
   '@changesets/parse@1.1.0':
     dependencies:
       '@changesets/types': 7.1.0
-      yaml: 2.9.0
+      yaml: 2.9.1
 
   '@changesets/pre@3.0.1':
     dependencies:
@@ -6865,7 +6778,7 @@ snapshots:
       '@changesets/format': 0.1.3
       '@changesets/types': 7.1.0
       human-id: 4.2.2
-      yaml: 2.9.0
+      yaml: 2.9.1
 
   '@clack/core@1.4.3':
     dependencies:
@@ -7386,7 +7299,7 @@ snapshots:
     dependencies:
       jju: 1.4.0
       tinyglobby: 0.2.17
-      yaml: 2.9.0
+      yaml: 2.9.1
 
   '@modelcontextprotocol/sdk@1.32.3(zod@4.6.7)':
     dependencies:
@@ -7460,9 +7373,6 @@ snapshots:
       '@napi-rs/keyring-win32-arm64-msvc': 1.3.0
       '@napi-rs/keyring-win32-ia32-msvc': 1.3.0
       '@napi-rs/keyring-win32-x64-msvc': 1.3.0
-
-  '@napi-rs/lzma-linux-x64-gnu@1.5.1':
-    optional: true
 
   '@napi-rs/wasm-runtime@1.1.5(@emnapi/core@1.10.0)(@emnapi/runtime@1.10.0)':
     dependencies:
@@ -7845,13 +7755,7 @@ snapshots:
     optionalDependencies:
       rollup: 4.71.1
 
-  '@rollup/rollup-android-arm-eabi@4.63.1':
-    optional: true
-
   '@rollup/rollup-android-arm-eabi@4.71.1':
-    optional: true
-
-  '@rollup/rollup-android-arm64@4.63.1':
     optional: true
 
   '@rollup/rollup-android-arm64@4.71.1':
@@ -7860,139 +7764,70 @@ snapshots:
   '@rollup/rollup-android-x64@4.71.1':
     optional: true
 
-  '@rollup/rollup-darwin-arm64@4.63.1':
-    optional: true
-
   '@rollup/rollup-darwin-arm64@4.71.1':
-    optional: true
-
-  '@rollup/rollup-darwin-x64@4.63.1':
     optional: true
 
   '@rollup/rollup-darwin-x64@4.71.1':
     optional: true
 
-  '@rollup/rollup-freebsd-arm64@4.63.1':
-    optional: true
-
   '@rollup/rollup-freebsd-arm64@4.71.1':
-    optional: true
-
-  '@rollup/rollup-freebsd-x64@4.63.1':
     optional: true
 
   '@rollup/rollup-freebsd-x64@4.71.1':
     optional: true
 
-  '@rollup/rollup-linux-arm-gnueabihf@4.63.1':
-    optional: true
-
   '@rollup/rollup-linux-arm-gnueabihf@4.71.1':
-    optional: true
-
-  '@rollup/rollup-linux-arm-musleabihf@4.63.1':
     optional: true
 
   '@rollup/rollup-linux-arm-musleabihf@4.71.1':
     optional: true
 
-  '@rollup/rollup-linux-arm64-gnu@4.63.1':
-    optional: true
-
   '@rollup/rollup-linux-arm64-gnu@4.71.1':
-    optional: true
-
-  '@rollup/rollup-linux-arm64-musl@4.63.1':
     optional: true
 
   '@rollup/rollup-linux-arm64-musl@4.71.1':
     optional: true
 
-  '@rollup/rollup-linux-loong64-gnu@4.63.1':
-    optional: true
-
   '@rollup/rollup-linux-loong64-gnu@4.71.1':
-    optional: true
-
-  '@rollup/rollup-linux-loong64-musl@4.63.1':
     optional: true
 
   '@rollup/rollup-linux-loong64-musl@4.71.1':
     optional: true
 
-  '@rollup/rollup-linux-ppc64-gnu@4.63.1':
-    optional: true
-
   '@rollup/rollup-linux-ppc64-gnu@4.71.1':
-    optional: true
-
-  '@rollup/rollup-linux-ppc64-musl@4.63.1':
     optional: true
 
   '@rollup/rollup-linux-ppc64-musl@4.71.1':
     optional: true
 
-  '@rollup/rollup-linux-riscv64-gnu@4.63.1':
-    optional: true
-
   '@rollup/rollup-linux-riscv64-gnu@4.71.1':
-    optional: true
-
-  '@rollup/rollup-linux-riscv64-musl@4.63.1':
     optional: true
 
   '@rollup/rollup-linux-riscv64-musl@4.71.1':
     optional: true
 
-  '@rollup/rollup-linux-s390x-gnu@4.63.1':
-    optional: true
-
   '@rollup/rollup-linux-s390x-gnu@4.71.1':
-    optional: true
-
-  '@rollup/rollup-linux-x64-gnu@4.63.1':
     optional: true
 
   '@rollup/rollup-linux-x64-gnu@4.71.1':
     optional: true
 
-  '@rollup/rollup-linux-x64-musl@4.63.1':
-    optional: true
-
   '@rollup/rollup-linux-x64-musl@4.71.1':
-    optional: true
-
-  '@rollup/rollup-openbsd-x64@4.63.1':
     optional: true
 
   '@rollup/rollup-openbsd-x64@4.71.1':
     optional: true
 
-  '@rollup/rollup-openharmony-arm64@4.63.1':
-    optional: true
-
   '@rollup/rollup-openharmony-arm64@4.71.1':
-    optional: true
-
-  '@rollup/rollup-win32-arm64-msvc@4.63.1':
     optional: true
 
   '@rollup/rollup-win32-arm64-msvc@4.71.1':
     optional: true
 
-  '@rollup/rollup-win32-ia32-msvc@4.63.1':
-    optional: true
-
   '@rollup/rollup-win32-ia32-msvc@4.71.1':
     optional: true
 
-  '@rollup/rollup-win32-x64-gnu@4.63.1':
-    optional: true
-
   '@rollup/rollup-win32-x64-gnu@4.71.1':
-    optional: true
-
-  '@rollup/rollup-win32-x64-msvc@4.63.1':
     optional: true
 
   '@rollup/rollup-win32-x64-msvc@4.71.1':
@@ -8046,7 +7881,7 @@ snapshots:
   '@smithy/core@3.33.3':
     dependencies:
       '@smithy/types': 4.17.2
-      tslib: 2.8.1
+      tslib: 2.9.1
 
   '@smithy/credential-provider-imds@4.5.2':
     dependencies:
@@ -8058,13 +7893,13 @@ snapshots:
     dependencies:
       '@smithy/core': 3.33.3
       '@smithy/types': 4.17.2
-      tslib: 2.8.1
+      tslib: 2.9.1
 
   '@smithy/node-http-handler@4.11.3':
     dependencies:
       '@smithy/core': 3.33.3
       '@smithy/types': 4.17.2
-      tslib: 2.8.1
+      tslib: 2.9.1
 
   '@smithy/signature-v4@5.7.3':
     dependencies:
@@ -8074,7 +7909,7 @@ snapshots:
 
   '@smithy/types@4.17.2':
     dependencies:
-      tslib: 2.8.1
+      tslib: 2.9.1
 
   '@standard-schema/spec@1.1.0': {}
 
@@ -8101,7 +7936,7 @@ snapshots:
   '@swc-node/sourcemap-support@0.6.1':
     dependencies:
       source-map-support: 0.5.21
-      tslib: 2.8.1
+      tslib: 2.9.1
 
   '@swc/core-darwin-arm64@1.15.7':
     optional: true
@@ -8286,7 +8121,7 @@ snapshots:
   '@types/pg@8.23.1':
     dependencies:
       '@types/node': 26.4.0
-      pg-protocol: 1.16.0
+      pg-protocol: 1.16.1
       pg-types: 2.2.0
 
   '@types/qrcode@1.5.6':
@@ -9050,8 +8885,6 @@ snapshots:
 
   emoji-regex@8.0.0: {}
 
-  encodeurl@2.0.0: {}
-
   encodeurl@2.0.3: {}
 
   end-of-stream@1.4.5:
@@ -9564,7 +9397,7 @@ snapshots:
     dependencies:
       magic-string: 0.30.21
       mlly: 1.8.2
-      rollup: 4.63.1
+      rollup: 4.71.1
 
   flat-cache@6.1.25:
     dependencies:
@@ -10152,7 +9985,7 @@ snapshots:
       cookies: 0.9.2
       delegates: 1.0.0
       destroy: 1.2.0
-      encodeurl: 2.0.0
+      encodeurl: 2.0.3
       escape-html: 1.0.3
       fresh: 0.5.2
       http-assert: 1.5.0
@@ -10566,27 +10399,16 @@ snapshots:
     transitivePeerDependencies:
       - pg-native
 
-  pg-cloudflare@1.4.0:
-    optional: true
-
   pg-cloudflare@1.4.1:
     optional: true
-
-  pg-connection-string@2.14.0: {}
 
   pg-connection-string@2.14.1: {}
 
   pg-int8@1.0.1: {}
 
-  pg-pool@3.14.0(pg@8.23.0):
-    dependencies:
-      pg: 8.23.0
-
   pg-pool@3.14.0(pg@8.23.1):
     dependencies:
       pg: 8.23.1
-
-  pg-protocol@1.16.0: {}
 
   pg-protocol@1.16.1: {}
 
@@ -10597,16 +10419,6 @@ snapshots:
       postgres-bytea: 1.0.1
       postgres-date: 1.0.7
       postgres-interval: 1.2.0
-
-  pg@8.23.0:
-    dependencies:
-      pg-connection-string: 2.14.0
-      pg-pool: 3.14.0(pg@8.23.0)
-      pg-protocol: 1.16.0
-      pg-types: 2.2.0
-      pgpass: 1.0.5
-    optionalDependencies:
-      pg-cloudflare: 1.4.0
 
   pg@8.23.1:
     dependencies:
@@ -10862,38 +10674,6 @@ snapshots:
   reusify@1.1.0: {}
 
   rfdc@1.4.1: {}
-
-  rollup@4.63.1:
-    dependencies:
-      '@types/estree': 1.0.9
-    optionalDependencies:
-      '@napi-rs/lzma-linux-x64-gnu': 1.5.1
-      '@rollup/rollup-android-arm-eabi': 4.63.1
-      '@rollup/rollup-android-arm64': 4.63.1
-      '@rollup/rollup-darwin-arm64': 4.63.1
-      '@rollup/rollup-darwin-x64': 4.63.1
-      '@rollup/rollup-freebsd-arm64': 4.63.1
-      '@rollup/rollup-freebsd-x64': 4.63.1
-      '@rollup/rollup-linux-arm-gnueabihf': 4.63.1
-      '@rollup/rollup-linux-arm-musleabihf': 4.63.1
-      '@rollup/rollup-linux-arm64-gnu': 4.63.1
-      '@rollup/rollup-linux-arm64-musl': 4.63.1
-      '@rollup/rollup-linux-loong64-gnu': 4.63.1
-      '@rollup/rollup-linux-loong64-musl': 4.63.1
-      '@rollup/rollup-linux-ppc64-gnu': 4.63.1
-      '@rollup/rollup-linux-ppc64-musl': 4.63.1
-      '@rollup/rollup-linux-riscv64-gnu': 4.63.1
-      '@rollup/rollup-linux-riscv64-musl': 4.63.1
-      '@rollup/rollup-linux-s390x-gnu': 4.63.1
-      '@rollup/rollup-linux-x64-gnu': 4.63.1
-      '@rollup/rollup-linux-x64-musl': 4.63.1
-      '@rollup/rollup-openbsd-x64': 4.63.1
-      '@rollup/rollup-openharmony-arm64': 4.63.1
-      '@rollup/rollup-win32-arm64-msvc': 4.63.1
-      '@rollup/rollup-win32-ia32-msvc': 4.63.1
-      '@rollup/rollup-win32-x64-gnu': 4.63.1
-      '@rollup/rollup-win32-x64-msvc': 4.63.1
-      fsevents: 2.3.3
 
   rollup@4.71.1:
     dependencies:
@@ -11306,8 +11086,6 @@ snapshots:
 
   tinyexec@0.3.2: {}
 
-  tinyexec@1.3.0: {}
-
   tinyexec@1.6.0: {}
 
   tinyglobby@0.2.17:
@@ -11354,7 +11132,7 @@ snapshots:
       picocolors: 1.1.1
       postcss-load-config: 6.0.1(jiti@2.7.0)(postcss@8.5.35)(yaml@2.9.1)
       resolve-from: 5.0.0
-      rollup: 4.63.1
+      rollup: 4.71.1
       source-map: 0.7.6
       sucrase: 3.35.1
       tinyexec: 0.3.2
@@ -11542,7 +11320,7 @@ snapshots:
       picomatch: 4.0.7
       std-env: 4.2.0
       tinybench: 2.9.0
-      tinyexec: 1.3.0
+      tinyexec: 1.6.0
       tinyglobby: 0.2.17
       tinyrainbow: 3.1.1
       vite: 7.3.8(@types/node@26.4.0)(jiti@2.7.0)(yaml@2.9.1)
@@ -11708,8 +11486,6 @@ snapshots:
   yallist@3.1.1: {}
 
   yallist@4.0.0: {}
-
-  yaml@2.9.0: {}
 
   yaml@2.9.1: {}
 

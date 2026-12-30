@@ -51,12 +51,12 @@
   },
   "dependencies": {
     "@maroonedsoftware/errors": "workspace:*",
-    "zod": "^4.6.6"
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@repo/config-eslint": "workspace:*",
     "@repo/config-typescript": "workspace:*",
-    "fast-json-stringify": "^7.0.0"
+    "fast-json-stringify": "catalog:"
   },
   "engines": {
     "node": ">=22"

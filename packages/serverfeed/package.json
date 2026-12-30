@@ -52,13 +52,13 @@
     "test:ci": "vitest run --coverage"
   },
   "dependencies": {
-    "luxon": "^3.7.2"
+    "luxon": "catalog:"
   },
   "devDependencies": {
     "@maroonedsoftware/logger": "workspace:*",
     "@repo/config-eslint": "workspace:*",
     "@repo/config-typescript": "workspace:*",
-    "@types/luxon": "^3.7.5"
+    "@types/luxon": "catalog:"
   },
   "engines": {
     "node": ">=22"

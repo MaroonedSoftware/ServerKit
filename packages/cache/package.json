@@ -42,17 +42,17 @@
     "test:ci": "vitest run --coverage"
   },
   "dependencies": {
-    "injectkit": "^1.7.1",
-    "luxon": "^3.7.2"
+    "injectkit": "catalog:",
+    "luxon": "catalog:"
   },
   "devDependencies": {
     "@repo/config-eslint": "workspace:*",
     "@repo/config-typescript": "workspace:*",
-    "@types/luxon": "^3.7.5",
-    "ioredis": "^6.0.0"
+    "@types/luxon": "catalog:",
+    "ioredis": "catalog:"
   },
   "peerDependencies": {
-    "ioredis": "^5.10.1 || ^6.0.0"
+    "ioredis": "catalog:peers"
   },
   "peerDependenciesMeta": {
     "ioredis": {

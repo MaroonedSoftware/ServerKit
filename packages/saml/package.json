@@ -55,13 +55,13 @@
     "@maroonedsoftware/policies": "workspace:*",
     "@node-saml/node-saml": "^5.1.0",
     "@xmldom/xmldom": "^0.8.15",
-    "injectkit": "^1.7.1",
-    "luxon": "^3.7.2"
+    "injectkit": "catalog:",
+    "luxon": "catalog:"
   },
   "devDependencies": {
     "@repo/config-eslint": "workspace:*",
     "@repo/config-typescript": "workspace:*",
-    "@types/luxon": "^3.7.5",
+    "@types/luxon": "catalog:",
     "xml-crypto": "^6.4.0"
   },
   "engines": {

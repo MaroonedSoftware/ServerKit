@@ -64,23 +64,23 @@
   "dependencies": {
     "@maroonedsoftware/errors": "workspace:*",
     "@maroonedsoftware/logger": "workspace:*",
-    "deepmerge-ts": "^8.0.2",
+    "deepmerge-ts": "catalog:",
     "dotenv": "^17.4.2",
-    "injectkit": "^1.7.1"
+    "injectkit": "catalog:"
   },
   "devDependencies": {
-    "@aws-sdk/client-secrets-manager": "^3.1121.0",
+    "@aws-sdk/client-secrets-manager": "catalog:",
     "@google-cloud/secret-manager": "^7.0.0",
     "@repo/config-eslint": "workspace:*",
     "@repo/config-typescript": "workspace:*",
-    "@types/pg": "^8.23.1",
-    "pg": "^8.23.0",
-    "yaml": "^2.9.0"
+    "@types/pg": "catalog:",
+    "pg": "catalog:",
+    "yaml": "catalog:"
   },
   "peerDependencies": {
     "@aws-sdk/client-secrets-manager": "^3.1057.0",
     "@google-cloud/secret-manager": "^6.1.1 || ^7.0.0",
-    "pg": "^8.21.0",
+    "pg": "catalog:peers",
     "yaml": "^2.8.2"
   },
   "peerDependenciesMeta": {

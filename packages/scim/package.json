@@ -60,14 +60,14 @@
     "@maroonedsoftware/authentication": "workspace:*",
     "@maroonedsoftware/errors": "workspace:*",
     "@maroonedsoftware/logger": "workspace:*",
-    "injectkit": "^1.7.1",
-    "luxon": "^3.7.2"
+    "injectkit": "catalog:",
+    "luxon": "catalog:"
   },
   "peerDependencies": {
-    "@koa/router": "^15.2.0",
+    "@koa/router": "catalog:peers",
     "@maroonedsoftware/fastify": "workspace:*",
     "@maroonedsoftware/koa": "workspace:*",
-    "fastify": "^5.0.0"
+    "fastify": "catalog:peers"
   },
   "peerDependenciesMeta": {
     "@koa/router": {
@@ -84,17 +84,17 @@
     }
   },
   "devDependencies": {
-    "@koa/router": "^15.7.0",
+    "@koa/router": "catalog:",
     "@maroonedsoftware/appconfig": "workspace:*",
     "@maroonedsoftware/fastify": "workspace:*",
     "@maroonedsoftware/koa": "workspace:*",
     "@repo/config-eslint": "workspace:*",
     "@repo/config-typescript": "workspace:*",
-    "@types/koa": "^3.0.3",
-    "@types/luxon": "^3.7.5",
+    "@types/koa": "catalog:",
+    "@types/luxon": "catalog:",
     "@types/supertest": "^7.2.1",
-    "fastify": "^5.12.5",
-    "koa": "^3.3.1",
+    "fastify": "catalog:",
+    "koa": "catalog:",
     "supertest": "^7.2.2"
   },
   "engines": {

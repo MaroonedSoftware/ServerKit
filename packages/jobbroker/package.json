@@ -56,15 +56,15 @@
   "dependencies": {
     "@maroonedsoftware/errors": "workspace:*",
     "@maroonedsoftware/logger": "workspace:*",
-    "injectkit": "^1.7.1",
-    "luxon": "^3.7.2"
+    "injectkit": "catalog:",
+    "luxon": "catalog:"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.16",
     "@repo/config-eslint": "workspace:*",
     "@repo/config-typescript": "workspace:*",
-    "@types/luxon": "^3.7.5",
-    "kysely": "^0.29.5",
+    "@types/luxon": "catalog:",
+    "kysely": "catalog:",
     "pg-boss": "^12.38.2"
   },
   "peerDependencies": {

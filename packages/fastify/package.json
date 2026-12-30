@@ -62,16 +62,16 @@
     "@maroonedsoftware/policies": "workspace:*",
     "@maroonedsoftware/servercore": "workspace:*",
     "fastify-plugin": "^6.0.0",
-    "injectkit": "^1.7.1",
-    "type-is": "^2.1.0"
+    "injectkit": "catalog:",
+    "type-is": "catalog:"
   },
   "peerDependencies": {
     "@fastify/cors": "^11.0.0",
     "@maroonedsoftware/serverfeed": "workspace:*",
     "@maroonedsoftware/zod": "workspace:*",
     "fast-json-stringify": "^7.0.0",
-    "fastify": "^5.0.0",
-    "zod": "^4.5.4"
+    "fastify": "catalog:peers",
+    "zod": "catalog:peers"
   },
   "devDependencies": {
     "@fastify/cors": "^11.3.0",
@@ -79,14 +79,14 @@
     "@maroonedsoftware/mcp": "workspace:*",
     "@maroonedsoftware/serverfeed": "workspace:*",
     "@maroonedsoftware/zod": "workspace:*",
-    "@modelcontextprotocol/sdk": "^1.32.0",
+    "@modelcontextprotocol/sdk": "catalog:",
     "@repo/config-eslint": "workspace:*",
     "@repo/config-typescript": "workspace:*",
-    "@types/type-is": "^1.6.7",
-    "fast-json-stringify": "^7.0.0",
-    "fastify": "^5.12.5",
-    "rate-limiter-flexible": "^11.2.0",
-    "zod": "^4.6.6"
+    "@types/type-is": "catalog:",
+    "fast-json-stringify": "catalog:",
+    "fastify": "catalog:",
+    "rate-limiter-flexible": "catalog:",
+    "zod": "catalog:"
   },
   "engines": {
     "node": ">=22"

@@ -54,7 +54,7 @@
     "test:ci": "vitest run --coverage"
   },
   "dependencies": {
-    "zod": "^4.6.6"
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@repo/config-eslint": "workspace:*",

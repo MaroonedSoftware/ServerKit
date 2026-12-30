@@ -19,14 +19,14 @@
     "@changesets/cli": "^3.2.0",
     "@types/node": "^26.4.0",
     "@vitest/coverage-v8": "^4.1.12",
-    "eslint": "^10.17.0",
+    "eslint": "catalog:",
     "knip": "^6.59.0",
-    "prettier": "^3.9.6",
-    "tsup": "^8.5.1",
+    "prettier": "catalog:",
+    "tsup": "catalog:",
     "turbo": "^2.10.12",
-    "typescript": "6.0.3",
+    "typescript": "catalog:",
     "unplugin-swc": "^1.5.11",
-    "vitest": "^4.1.12"
+    "vitest": "catalog:"
   },
   "packageManager": "pnpm@11.1.1",
   "engines": {

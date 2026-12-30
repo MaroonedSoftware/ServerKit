@@ -60,21 +60,21 @@
     "@maroonedsoftware/policies": "workspace:*",
     "@maroonedsoftware/utilities": "workspace:*",
     "inflation": "^2.1.0",
-    "injectkit": "^1.7.1",
-    "luxon": "^3.7.2",
+    "injectkit": "catalog:",
+    "luxon": "catalog:",
     "qs": "^6.16.0",
-    "rate-limiter-flexible": "^11.2.0",
+    "rate-limiter-flexible": "catalog:",
     "raw-body": "^4.0.0",
-    "type-is": "^2.1.0"
+    "type-is": "catalog:"
   },
   "devDependencies": {
     "@maroonedsoftware/serverfeed": "workspace:*",
     "@repo/config-eslint": "workspace:*",
     "@repo/config-typescript": "workspace:*",
     "@types/inflation": "^2.0.4",
-    "@types/luxon": "^3.7.5",
+    "@types/luxon": "catalog:",
     "@types/qs": "^6.15.1",
-    "@types/type-is": "^1.6.7"
+    "@types/type-is": "catalog:"
   },
   "engines": {
     "node": ">=22"

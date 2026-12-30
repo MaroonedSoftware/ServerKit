@@ -42,7 +42,7 @@
   "dependencies": {
     "@maroonedsoftware/errors": "workspace:*",
     "@maroonedsoftware/logger": "workspace:*",
-    "injectkit": "^1.7.1"
+    "injectkit": "catalog:"
   },
   "devDependencies": {
     "@repo/config-eslint": "workspace:*",

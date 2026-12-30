@@ -40,7 +40,7 @@
     "test:ci": "vitest run --coverage"
   },
   "dependencies": {
-    "injectkit": "^1.7.1"
+    "injectkit": "catalog:"
   },
   "devDependencies": {
     "@repo/config-eslint": "workspace:*",

@@ -325,6 +325,13 @@ the `build` script (`tsup.config.ts` for `johnny5`), and the peer declared under
 
 A new or changed _dependency_ between packages also has to agree with "Dependency layers" above.
 
+### External dependency ranges
+
+An external package that two or more workspace packages use has its range in the `catalog:` block of
+`pnpm-workspace.yaml`, and each manifest says `catalog:`. Peer ranges that two packages share live in
+the separate `peers` catalog (`catalog:peers`), because a peer range is a floor for consumers and not
+the version tested here. A package used once keeps its range in its own `package.json`.
+
 ### Commits and pull requests
 
 Do not add AI attribution to commit messages or pull request descriptions: no `Co-Authored-By` line
