@@ -297,6 +297,19 @@ Sessions and refresh tokens keep their own lifetimes; only the access JWT's `exp
 
 A holder that is handed only an access token and never refreshes, such as a time-boxed guest pass, can be given a longer one per call: `issueTokenForSession(sessionToken, Duration.fromObject({ hours: 6 }))`. That lifetime applies to that one token; a later `refreshSession` goes back to the configured one.
 
+#### What an access token carries
+
+An access token is signed, not encrypted: whoever holds it can read it. The server never needs more than its `sessionToken`, because `lookupSessionFromJwt` returns the session itself, so the seventh argument, `accessTokenContent`, decides what else goes in:
+
+| `accessTokenContent` | The token carries                                                                                                                                 |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| unset                | `factors` and `claims` for an ordinary session. The `sessionToken` alone for a session with its own `audience` or an OAuth grant (`claims.oauth`) |
+| `'session'`          | `factors` and `claims`, for every session                                                                                                         |
+| `'reference'`        | The `sessionToken` alone, for every session                                                                                                       |
+| `['plan', 'role']`   | Those `claims` only, without `factors`, for every session                                                                                         |
+
+Set it to `'reference'` unless a client reads the token's claims, or list the ones it reads. Under the default, an ordinary session's claims are visible to its own client, so keep internal data out of them.
+
 #### A session's expiry is fixed
 
 A session ends at the `expiresAt` it was created with. `rotateSession` and `updateSession` carry it forward, so re-verifying a factor (a step-up) cannot keep a session alive: rotated 29 days into a 30-day session, it still ends a day later. The cache entry is rewritten with the time that is left as its TTL, and a session already past its expiry is refused with a 401. Pass `expiration` to either method to move `expiresAt` to `now + expiration` deliberately.
@@ -1488,7 +1501,7 @@ A remote MCP server protected by OAuth needs an authorization server that its cl
 
 **Your app owns the HTTP.** Every method answers a structured result or throws an `OAuthError` carrying its RFC code. The RFC endpoints need RFC 6749 error bodies, which the default error renderer does not produce, so render `error.toBody()` with `error.statusCode` and `error.headers` yourself. You also own the consent page, the session claims you consent with, and revoking a grant.
 
-**A grant is a session.** Exchanging a code mints an ordinary `AuthenticationSessionService` session for the consenting user, carrying their claims and factors plus `claims.oauth` (`{ clientId, clientName?, resource, scope, grantId? }`). Its audience is the resource, so its tokens are refused by every `lookupSessionFromJwt` call that does not ask for that resource. Scopes are advertised and echoed; a route requires one with `SESSION_SCOPE_POLICY` (below).
+**A grant is a session.** Exchanging a code mints an ordinary `AuthenticationSessionService` session for the consenting user, carrying their claims and factors plus `claims.oauth` (`{ clientId, clientName?, resource, scope, grantId? }`). Its audience is the resource, so its tokens are refused by every `lookupSessionFromJwt` call that does not ask for that resource. Scopes are advertised and echoed; a route requires one with `SESSION_SCOPE_POLICY` (below). The access token itself carries only the `sessionToken` ([what an access token carries](#what-an-access-token-carries)), so the client cannot read the user's claims from it.
 
 ```typescript
 import {
@@ -1613,15 +1626,15 @@ authoritative server-side record stored in cache. JWTs issued from this
 session are short-lived signed references — revoke the session to invalidate
 all tokens derived from it.
 
-| Property         | Type                            | Description                                                            |
-| ---------------- | ------------------------------- | ---------------------------------------------------------------------- |
-| `subject`        | `string`                        | Subject identifier (typically a user id)                               |
-| `sessionToken`   | `string`                        | Opaque random token used as the cache key and embedded in JWTs         |
-| `issuedAt`       | `DateTime`                      | When the session was originally issued                                 |
-| `lastAccessedAt` | `DateTime`                      | When the session was last accessed                                     |
-| `expiresAt`      | `DateTime`                      | When the session expires                                               |
-| `factors`        | `AuthenticationSessionFactor[]` | MFA factors satisfied in this session                                  |
-| `claims`         | `Record<string, unknown>`       | Arbitrary key/value claims to embed in tokens issued from this session |
+| Property         | Type                            | Description                                                                               |
+| ---------------- | ------------------------------- | ----------------------------------------------------------------------------------------- |
+| `subject`        | `string`                        | Subject identifier (typically a user id)                                                  |
+| `sessionToken`   | `string`                        | Opaque random token used as the cache key and embedded in JWTs                            |
+| `issuedAt`       | `DateTime`                      | When the session was originally issued                                                    |
+| `lastAccessedAt` | `DateTime`                      | When the session was last accessed                                                        |
+| `expiresAt`      | `DateTime`                      | When the session expires                                                                  |
+| `factors`        | `AuthenticationSessionFactor[]` | MFA factors satisfied in this session                                                     |
+| `claims`         | `Record<string, unknown>`       | Arbitrary key/value claims; `accessTokenContent` decides whether access tokens carry them |
 
 ### `AuthenticationSessionFactor`
 
@@ -1742,7 +1755,7 @@ Server-side session record stored in cache. Time fields are Luxon `DateTime` ins
 | `expiresAt`        | `DateTime`                        | When the session expires.                                                                    |
 | `lastAccessedAt`   | `DateTime`                        | When the session was most recently accessed.                                                 |
 | `factors`          | `AuthenticationSessionFactor[]`   | Factors satisfied during this session.                                                       |
-| `claims`           | `Record<string, unknown>`         | Arbitrary claims to embed in tokens issued from this session.                                |
+| `claims`           | `Record<string, unknown>`         | Arbitrary claims; `accessTokenContent` decides whether access tokens carry them.             |
 | `familyId`         | `string \| undefined`             | Refresh-token family this session belongs to. Carried across `rotateSession`.                |
 | `device`           | `SessionDevice \| undefined`      | Where the session began, when the application supplied it.                                   |
 | `audience`         | `string \| string[] \| undefined` | The `aud` its tokens carry when not the service default. Carried across `rotateSession`.     |

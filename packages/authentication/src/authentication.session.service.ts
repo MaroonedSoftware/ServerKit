@@ -8,6 +8,7 @@ import type { AuditSessionData, SessionValidationFailureReason } from './audit/s
 import { AuthenticationSession, AuthenticationSessionFactor, AuthenticationToken, SessionDevice, SessionRevocationReason } from './types.js';
 import { CacheProvider } from '@maroonedsoftware/cache';
 import { JwtProvider } from './providers/jwt.provider.js';
+import { getOAuthSessionClaim } from './oauth/oauth.session.claim.js';
 
 /**
  * Minimum TTL applied to a consumed-jti sentinel to absorb small clock skew
@@ -108,6 +109,17 @@ export type RevokeAllForSubjectOptions = {
 };
 
 /**
+ * What an access token carries besides its `sessionToken` and the registered claims.
+ *
+ * - `'session'`: the session's `factors` and all of its `claims`.
+ * - `'reference'`: nothing.
+ * - a list: the named `claims` only, without `factors`.
+ *
+ * An access token is signed, not encrypted, so whoever holds it can read all of this.
+ */
+export type AccessTokenContent = 'session' | 'reference' | readonly string[];
+
+/**
  * Configuration options for {@link AuthenticationSessionService}.
  */
 @Injectable()
@@ -151,6 +163,13 @@ export class AuthenticationSessionServiceOptions {
      * still invalidates every access token at once, whatever its `exp`.
      */
     public readonly accessTokenExpiresIn?: Duration,
+    /**
+     * What access tokens carry, for every session. Unset, an ordinary session's token carries its
+     * `factors` and `claims`, and the token of a session held by someone else (one with its own
+     * `audience`, or an OAuth grant's) carries neither. This service never reads them back from a
+     * token: `lookupSessionFromJwt` returns the session.
+     */
+    public readonly accessTokenContent?: AccessTokenContent,
   ) {
     // `undefined` reaches here only from untyped callers, and keeps its old meaning.
     if (audience !== undefined && (audience.length === 0 || (Array.isArray(audience) && audience.some(value => !value)))) {
@@ -890,10 +909,12 @@ export class AuthenticationSessionService {
   /**
    * Issue a signed access token plus a single-use refresh token for an existing session.
    *
-   * The access token embeds the session's `factors`, `sessionToken`, and `claims`
-   * (as a single nested object — *not* spread to the top level) so the server can
-   * look up the full session on subsequent requests without claim names colliding
-   * with reserved JWT fields. The refresh token carries `kind`, `jti`, `familyId`,
+   * The access token carries the `sessionToken` the server looks the session up by, and
+   * what {@link AuthenticationSessionServiceOptions.accessTokenContent} allows of its
+   * `factors` and `claims`. Claims are a single nested object, *not* spread to the top
+   * level, so their names cannot collide with reserved JWT fields. By default the token of
+   * a session with its own `audience`, or of an OAuth grant, carries the `sessionToken`
+   * alone, because its holder is another party. The refresh token carries `kind`, `jti`, `familyId`,
    * and `sessionToken` claims; its `jti` is single-use, and presenting it twice
    * revokes the session and every session rotated from it (see
    * {@link AuthenticationSessionService.refreshSession}). It expires with the
@@ -1310,15 +1331,22 @@ export class AuthenticationSessionService {
     return undefined;
   }
 
+  /** The session data an access token carries; see {@link AuthenticationSessionServiceOptions.accessTokenContent}. */
+  private accessTokenPayload(session: AuthenticationSession): object {
+    const { claims, factors, sessionToken } = session;
+    const heldByAnotherParty = session.audience !== undefined || getOAuthSessionClaim(session) !== undefined;
+    const content = this.options.accessTokenContent ?? (heldByAnotherParty ? 'reference' : 'session');
+
+    if (content === 'session') return { sessionToken, factors, claims };
+    if (content === 'reference') return { sessionToken };
+    return { sessionToken, claims: Object.fromEntries(Object.entries(claims).filter(([name]) => content.includes(name))) };
+  }
+
   private async issueTokensForLoadedSession(session: AuthenticationSession, accessTokenExpiresIn?: Duration): Promise<AuthenticationToken> {
-    const { claims, subject, factors, sessionToken } = session;
+    const { subject } = session;
 
     const { token, decoded } = this.jwtProvider.create(
-      {
-        sessionToken,
-        factors,
-        claims,
-      },
+      this.accessTokenPayload(session),
       subject,
       this.options.issuer,
       session.audience ?? this.options.audience,

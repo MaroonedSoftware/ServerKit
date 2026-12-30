@@ -104,7 +104,10 @@ export interface AuthenticationSession {
   lastAccessedAt: DateTime;
   /** Factors that have been satisfied in this session. */
   factors: AuthenticationSessionFactor[];
-  /** Arbitrary claims to embed in tokens issued from this session. */
+  /**
+   * Arbitrary claims about the session. Whether its access tokens carry them, readable by whoever
+   * holds the token, is `AuthenticationSessionServiceOptions.accessTokenContent`.
+   */
   claims: Record<string, unknown>;
   /**
    * Identifier shared across every refresh-token rotation that descends from
