@@ -1,5 +1,36 @@
 # @maroonedsoftware/servercore
 
+## 0.7.0
+
+### Minor Changes
+
+- d13f616: A request body that cannot be read is answered with the status that says why. Every such failure used to be a 422.
+
+  **Default change:** a body past its parser's `limit` is a 413, an unsupported `Content-Encoding` a 415, and a body cut short or not matching its `Content-Length` a 400. A body that was read but could not be parsed is still a 422 (or the parser's own 400). A client or test that checks for a 422 on an oversized body needs the 413.
+
+- 9993bdf: Security: JSON request bodies are no longer rewritten while they are parsed, and converting a bigint string is bounded.
+
+  **Breaking:** `defaultParserMappings` no longer sets `bigIntReviver` on its JSON parsers. A string such as `"100n"` in a request body now arrives as that string, not as a `bigint`. Validate the field with `zBigint()` from `@maroonedsoftware/zod`, which could not work before because the value reached it already converted. A route that validates with `z.bigint()` or uses the converted value directly must change. To keep the old behaviour, pass a parser mapping whose `JsonParserOptions` has `reviver: bigIntReviver`.
+
+  `bigIntReviver` leaves a string of more than 1000 digits as a string, and `zBigint()` rejects one.
+
+- eb262c6: A server whose boot fails or is interrupted no longer keeps serving, and its `start` hooks no longer overlap its `shutdown` hooks.
+
+  **Default change:** when a module's `start` hook throws, `builder.start()` still rejects with the error, and the server now closes: it stops listening, runs the `shutdown` hooks, and exits with code 1. It used to stay listening, half wired. Pass `closeOnStartFailure: false` to `start` to keep that and close it yourself. Catch the rejection either way, because an unhandled one ends the process before the `shutdown` hooks have run.
+
+  A shutdown that begins while `start` hooks are running skips the ones not yet started, and waits up to `shutdownGraceMs` for the one in flight before it runs any `shutdown` hook. `builder.start()` then resolves, and an error from the interrupted hook is logged instead of thrown.
+
+  `ServerKitCrashKind` gains `'startFailed'`, so an exhaustive `switch` over it needs the new case.
+
+### Patch Changes
+
+- f2398b8: Security: a refused request signature no longer logs the signature that would have been accepted. `DefaultSignaturePolicy` drops `computedSignature` from the denial's `internalDetails`; the signature the request sent is still there.
+- Updated dependencies [9993bdf]
+- Updated dependencies [f18f2a0]
+- Updated dependencies [a8c7665]
+  - @maroonedsoftware/utilities@1.11.7
+  - @maroonedsoftware/serverfeed@0.2.0
+
 ## 0.6.0
 
 ### Minor Changes

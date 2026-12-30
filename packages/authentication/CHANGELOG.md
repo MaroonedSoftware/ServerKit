@@ -1,5 +1,87 @@
 # @maroonedsoftware/authentication
 
+## 8.0.0
+
+### Major Changes
+
+- fef6b8c: Security: an access token held by another party no longer carries the session's data. An access token is signed, not encrypted, so its holder can read whatever it carries.
+
+  **Breaking:** the access token of a session with its own `audience`, or of an OAuth grant (`claims.oauth`), carries only its `sessionToken` besides the registered claims. It used to carry the session's `factors` and all of its `claims`. A resource server or client that reads `claims` or `factors` from the token must look the session up instead: `lookupSessionFromJwt` returns it in full.
+
+  Tokens of ordinary sessions are unchanged. The new `accessTokenContent` option, the last argument of `AuthenticationSessionServiceOptions`, sets the content for every session: `'session'` restores the old behaviour, `'reference'` carries only the `sessionToken`, and a list such as `['plan']` carries those claims and no factors.
+
+### Minor Changes
+
+- 526b6f5: Security: changing or removing a password signs the actor out everywhere. Sessions opened with the old password used to stay valid.
+
+  **Default change:** `PasswordFactorService.updatePasswordFactor`, `changePassword`, and `deleteFactor` revoke all of the actor's sessions, including the one making the request, when an `AuthenticationSessionService` is bound in the container. They take a last `options` argument:
+
+  - `keepSessionToken` keeps one session signed in. Pass the current session's token on a "change my password" route.
+  - `revokeSessions: false` restores the old behaviour.
+
+  Also new: `revokeAllForSubject` takes `{ exceptSessionToken }`, the `'credential_change'` revocation reason, and the audit events `password.sessions_revoked` and `password.sessions_not_revoked` (no session service bound). An exhaustive `switch` over `SessionRevocationReason` or the audit event types needs the new cases.
+
+- 52dd812: Security: `PasswordFactorService.verifyPassword` no longer reveals the state of an account to a caller who does not know its password.
+
+  - A missing or inactive factor answers 401 `invalid_credentials`, the same as a wrong password. It answered `invalid_factor`.
+  - `reset_password` is answered only when the password was right. It was answered before the password was checked.
+  - A missing factor costs one password hash, so the response time no longer gives it away.
+
+  A client that branched on `invalid_factor` for passwords has to stop. The `password.verify.failed` audit event still carries the real reason.
+
+- 8cf0179: Stop account recovery from revealing whether an account exists. When `initiateRecovery` is given an `identifier`, every step of the flow now answers a known and an unknown one alike.
+
+  - `initiateRecovery` returns one channel that mirrors the identifier, plus `recoveryCode` for `mfa_recovery` and `full_recovery`, less what the policy refuses. It used to list every email and phone factor of a known account, and nothing for an unknown one. `methodId` is a random stand-in for the factor id.
+  - `issueChannelChallenge` answers an identifier with no account as if it had one, with `alreadyIssued: true` and the new `decoy: true`. Deliver nothing for it, and do not forward either field to the client. `challengeId` is a stand-in too, and `expiresAt` is that of the recovery challenge.
+  - `verifyChannel` refuses every bad proof with a 400 `{ code: 'not accepted' }`, where it used to pass on the factor service's 400, 401, 404, or 429.
+  - When the policy refuses a known account, the refusal is recorded in the audit trail but the caller gets a decoy. It gets a 403 only when the policy also denies the reason without an `actor`.
+  - `identifier` and `actorId` can be passed together, which is how to recover by phone number.
+
+  A flow started from an `actorId` alone is unchanged, and still lists every channel on file.
+
+- ecb1f7f: Require a recovery code for `mfa_recovery`, so that one mailbox or phone number can no longer reset the password and then replace the second factor.
+
+  - The default `RecoveryAllowedPolicy` denies `email` and `phone` for `mfa_recovery` with `mfa_recovery_requires_recovery_code`, and an actor with no recovery codes with `mfa_recovery_not_authorised`. To allow either for an approved actor, subclass the policy and set `recoveryAdminApproved`.
+  - `initiateRecovery` offers only the channels the policy accepts, for every reason.
+  - `completeRecovery` revokes the actor's existing sessions after `rebindMfaFactor`, as it does for `resetPassword` and `fullRecovery`.
+  - `completeRecovery` answers `rebindMfaFactor` with a 501 when no `onRebindMfaFactor` hook is bound. It used to report success without changing anything.
+
+- 5912f80: Close races in account recovery.
+
+  - `completeRecovery` redeems the recovery session before it acts, so two concurrent calls can no longer both perform an action. When the action fails, the session is put back for the time it had left. A `full_recovery` session was already spent by its first action; it is now documented that its `grantedActions` are alternatives.
+  - `verifyChannel` answers 404 when a concurrent call has already redeemed the challenge, instead of minting a second recovery session.
+  - `issueChannelChallenge` no longer extends the life of the recovery challenge, or brings back one redeemed in the meantime.
+  - `RecoverySessionService` has a new `restore(session)` method.
+
+- 9a92084: Security: an empty audience list no longer turns the audience check off. `lookupSessionFromJwt`, `refreshSession`, and `revokeByRefreshToken` refuse every token when `expectedAudience` is `[]`.
+
+  **Default change:** `new AuthenticationSessionServiceOptions(issuer, audience, …)` throws when `audience` is `[]`, `''`, or a list with a blank entry, so the misconfiguration shows at startup.
+
+- bca5c2a: Security: a refresh token no longer outlives its session. Its `exp` is the sooner of `refreshExpiresIn` and the session's `expiresAt`, and no token is issued for a session past its expiry (401).
+
+  **Default change:** a client that reads the refresh token's `exp` sees an earlier one when the session is shorter than `refreshExpiresIn`. After extending a session with `updateSession(token, subject, expiration)`, issue new tokens: the refresh token already issued keeps the earlier expiry.
+
+  The documented setup is corrected too: `expiresIn` is how long a sign-in lasts, and `accessTokenExpiresIn` is what keeps access tokens short.
+
+### Patch Changes
+
+- 6a66473: Security: one email, phone, or authenticator registration can no longer create two factors. Completion spends the registration before it creates the factor, as passkey registration already did, so concurrent completions create one factor and the others get a 404.
+
+  If your repository's `createFactor` throws, the registration is already spent and the user starts a new one. It used to stay open for a retry.
+
+- 78fc4f7: Remove dependencies the package never imported, so installs are smaller:
+
+  - `authentication`: `arctic` and `zxcvbn-ts`. The password check uses the `@zxcvbn-ts/*` packages, which stay.
+  - `fastify`: `@maroonedsoftware/appconfig`.
+  - `koa`: `@maroonedsoftware/appconfig` and `luxon`.
+  - `permissions`: `injectkit`.
+
+  If your app imports one of these without declaring it, add it to your own dependencies. The likeliest case is `arctic`, which the OAuth 2.0 sign-in example uses.
+
+- Updated dependencies [9993bdf]
+- Updated dependencies [f18f2a0]
+  - @maroonedsoftware/utilities@1.11.7
+
 ## 7.1.0
 
 ### Minor Changes

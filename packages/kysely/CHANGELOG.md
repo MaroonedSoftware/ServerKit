@@ -1,5 +1,13 @@
 # @maroonedsoftware/kysely
 
+## 0.10.2
+
+### Patch Changes
+
+- Updated dependencies [9993bdf]
+- Updated dependencies [f18f2a0]
+  - @maroonedsoftware/utilities@1.11.7
+
 ## 0.10.1
 
 ### Patch Changes

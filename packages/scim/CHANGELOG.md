@@ -1,5 +1,45 @@
 # @maroonedsoftware/scim
 
+## 2.0.0
+
+### Major Changes
+
+- 038353c: Security: SCIM routes can no longer be mounted without authentication by accident.
+
+  **Breaking:** `routeGuards` is required by `createScimRouter` and `scimRoutes`, and has to hold at least one guard. Leaving it out used to mount user and group creation, update, and deletion open to anyone. Both now throw a `ServerkitError` when the routes are built. Pass `routeGuards: 'none'` to mount them open, when something in front of the server authenticates them.
+
+  **Breaking, Fastify only:** `routeGuards` run as `onRequest` hooks instead of `preHandler`, so a refused request's body is never read. A guard of your own that reads `request.body` finds it unset. `requireScimScope` needs no change.
+
+### Patch Changes
+
+- fcc16cf: Fix a denial of service in `applyScimPatch`: a crafted schema URN in a PATCH path, or in a key of a pathless value, could block the event loop for tens of seconds. URNs are now split in linear time, and a path or key longer than 512 characters, filter included, is refused with a 400 `invalidPath`.
+- 78fc4f7: Remove optional peers, and one dependency, the package never imported:
+
+  - `mcp`: the optional `@maroonedsoftware/cache` peer. You can still back the SDK's `eventStore` with it; declare it in your app.
+  - `scim`: the optional `koa` peer, which `@maroonedsoftware/koa` already requires, and the `@maroonedsoftware/utilities` dependency.
+
+- Updated dependencies [d13f616]
+- Updated dependencies [6a66473]
+- Updated dependencies [2049a8e]
+- Updated dependencies [84d36f2]
+- Updated dependencies [9993bdf]
+- Updated dependencies [11454ee]
+- Updated dependencies [526b6f5]
+- Updated dependencies [52dd812]
+- Updated dependencies [8cf0179]
+- Updated dependencies [ecb1f7f]
+- Updated dependencies [5912f80]
+- Updated dependencies [a8c7665]
+- Updated dependencies [fef6b8c]
+- Updated dependencies [9a92084]
+- Updated dependencies [bca5c2a]
+- Updated dependencies [30f689f]
+- Updated dependencies [eb262c6]
+- Updated dependencies [78fc4f7]
+  - @maroonedsoftware/koa@4.2.0
+  - @maroonedsoftware/fastify@0.5.0
+  - @maroonedsoftware/authentication@8.0.0
+
 ## 1.2.0
 
 ### Minor Changes

@@ -1,5 +1,21 @@
 # @maroonedsoftware/saml
 
+## 0.3.9
+
+### Patch Changes
+
+- Updated dependencies [6a66473]
+- Updated dependencies [526b6f5]
+- Updated dependencies [52dd812]
+- Updated dependencies [8cf0179]
+- Updated dependencies [ecb1f7f]
+- Updated dependencies [5912f80]
+- Updated dependencies [fef6b8c]
+- Updated dependencies [9a92084]
+- Updated dependencies [bca5c2a]
+- Updated dependencies [78fc4f7]
+  - @maroonedsoftware/authentication@8.0.0
+
 ## 0.3.8
 
 ### Patch Changes

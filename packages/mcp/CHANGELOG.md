@@ -1,5 +1,26 @@
 # @maroonedsoftware/mcp
 
+## 0.11.1
+
+### Patch Changes
+
+- 78fc4f7: Remove optional peers, and one dependency, the package never imported:
+
+  - `mcp`: the optional `@maroonedsoftware/cache` peer. You can still back the SDK's `eventStore` with it; declare it in your app.
+  - `scim`: the optional `koa` peer, which `@maroonedsoftware/koa` already requires, and the `@maroonedsoftware/utilities` dependency.
+
+- Updated dependencies [6a66473]
+- Updated dependencies [526b6f5]
+- Updated dependencies [52dd812]
+- Updated dependencies [8cf0179]
+- Updated dependencies [ecb1f7f]
+- Updated dependencies [5912f80]
+- Updated dependencies [fef6b8c]
+- Updated dependencies [9a92084]
+- Updated dependencies [bca5c2a]
+- Updated dependencies [78fc4f7]
+  - @maroonedsoftware/authentication@8.0.0
+
 ## 0.11.0
 
 ### Minor Changes
