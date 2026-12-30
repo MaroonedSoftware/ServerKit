@@ -13,14 +13,18 @@ import type { EncryptionProvider } from '@maroonedsoftware/encryption';
 import { Duration } from 'luxon';
 import { hashSetupBinding } from '../../../src/factors/setup.binding.js';
 
-const makeCacheProvider = () =>
-  ({
+const makeCacheProvider = () => {
+  const provider = {
     get: vi.fn().mockResolvedValue(null),
     set: vi.fn().mockResolvedValue(undefined),
     update: vi.fn().mockResolvedValue(undefined),
     add: vi.fn().mockResolvedValue(true),
     delete: vi.fn().mockResolvedValue(null),
-  }) as unknown as CacheProvider;
+    // Finds whatever a test stubs `get` with.
+    take: vi.fn((key: string) => provider.get(key)),
+  };
+  return provider as unknown as CacheProvider;
+};
 
 // A stateful in-memory cache, needed to exercise the per-actor+factor failed-attempt counter across calls.
 const makeStatefulCache = (initial: Record<string, string> = {}) => {
@@ -42,6 +46,11 @@ const makeStatefulCache = (initial: Record<string, string> = {}) => {
       const existed = store.has(key);
       store.delete(key);
       return existed ? key : null;
+    }),
+    take: vi.fn(async (key: string) => {
+      const value = store.get(key) ?? null;
+      store.delete(key);
+      return value;
     }),
   } as unknown as CacheProvider;
 };
@@ -469,7 +478,7 @@ describe('AuthenticatorFactorService', () => {
 
       await service.createAuthenticatorFactorFromRegistration('actor-1', 'reg-id-1', '123456');
 
-      expect(statefulCache.delete).toHaveBeenCalledWith('authenticator_factor_registration_reg-id-1');
+      expect(statefulCache.take).toHaveBeenCalledWith('authenticator_factor_registration_reg-id-1');
       expect(statefulCache.delete).toHaveBeenCalledWith('authenticator_factor_registration_actor-1');
       expect(await statefulCache.get('authenticator_factor_registration_actor-1')).toBeNull();
     });

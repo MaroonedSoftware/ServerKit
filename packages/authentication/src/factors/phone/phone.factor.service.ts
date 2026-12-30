@@ -319,14 +319,15 @@ export class PhoneFactorService {
    * Complete phone factor registration by verifying the OTP code and binding
    * the cached phone number to an actor.
    *
-   * On success the cached registration entries (under both the registration id
-   * and the phone number) are deleted so the code cannot be replayed.
+   * A right code spends the registration before the factor is created, so concurrent
+   * completions create one factor and the rest get a 404. If creating the factor then
+   * fails, the user starts a new registration.
    *
    * @param actorId        - The actor to attach the factor to.
    * @param registrationId - The registration reference from {@link registerPhoneFactor}.
    * @param code           - The OTP code submitted by the user.
    * @returns The newly persisted {@link PhoneFactor}.
-   * @throws HTTP 404 when the registration has expired or does not exist.
+   * @throws HTTP 404 when the registration has expired, does not exist, or was already completed.
    * @throws HTTP 429 when the registration has had too many wrong codes, which destroys it, or the
    *   phone number has had too many across registrations.
    * @throws HTTP 400 when the OTP code is invalid.
@@ -355,10 +356,13 @@ export class PhoneFactorService {
       throw httpError(429).withDetails({ code: 'too many attempts' });
     }
 
-    const factor = await this.phoneFactorRepository.createFactor(actorId, payload.value);
-
-    await this.cache.delete(this.getRegistrationKey(registrationId));
+    // The take is the arbiter: of two concurrent completions, only one creates a factor.
+    if ((await this.cache.take(this.getRegistrationKey(registrationId))) === null) {
+      throw httpError(404).withDetails({ registrationId: 'not found' });
+    }
     await this.cache.delete(this.getRegistrationKey(payload.value));
+
+    const factor = await this.phoneFactorRepository.createFactor(actorId, payload.value);
 
     await this.audit.record({ type: 'phone.factor.created', category: 'credential', outcome: 'success', actorId, data: { factorId: factor.id } });
 

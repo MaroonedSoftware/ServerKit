@@ -257,7 +257,7 @@ await sessionService.deleteSession(session.sessionToken);
 
 **Rotate last.** A rotation writes to the cache, and once it returns the old token is gone. Do your own fallible work first (persisting the factor, any other database writes) and rotate as the final step of the request: a database transaction that rolls back afterwards cannot undo the cache write, and would leave the caller holding a new session that records a factor the database never kept. The same goes for `createOrUpdateSession(..., { rotate: true })`.
 
-`lookupSessionFromJwt` (access tokens) and `refreshSession` (refresh tokens) both verify the token's `aud` against the audience the caller expects: the `expectedAudience` argument when given, and the `audience` configured on `AuthenticationSessionServiceOptions` otherwise. A token minted for a different audience (even with the same issuer and signing key) is rejected with a 401 and a `session.validation_failed` event with reason `audience_mismatch`, before the session is read. Leaving `audience` unset and passing no `expectedAudience` skips the check. `lookupSessionFromJwt` never accepts a refresh token as an access token (reason `refresh_token_presented`).
+`lookupSessionFromJwt` (access tokens) and `refreshSession` (refresh tokens) both verify the token's `aud` against the audience the caller expects: the `expectedAudience` argument when given, and the `audience` configured on `AuthenticationSessionServiceOptions` otherwise. A token minted for a different audience (even with the same issuer and signing key) is rejected with a 401 and a `session.validation_failed` event with reason `audience_mismatch`, before the session is read. Leaving `audience` unset and passing no `expectedAudience` skips the check. `lookupSessionFromJwt` never accepts a refresh token as an access token (reason `refresh_token_presented`). An empty list accepts nothing, so an `expectedAudience` computed as `[]` refuses every token rather than skipping the check, and `AuthenticationSessionServiceOptions` throws when constructed with an empty or blank `audience`.
 
 #### Sessions for one resource
 
@@ -297,9 +297,24 @@ Sessions and refresh tokens keep their own lifetimes; only the access JWT's `exp
 
 A holder that is handed only an access token and never refreshes, such as a time-boxed guest pass, can be given a longer one per call: `issueTokenForSession(sessionToken, Duration.fromObject({ hours: 6 }))`. That lifetime applies to that one token; a later `refreshSession` goes back to the configured one.
 
+#### What an access token carries
+
+An access token is signed, not encrypted: whoever holds it can read it. The server never needs more than its `sessionToken`, because `lookupSessionFromJwt` returns the session itself, so the seventh argument, `accessTokenContent`, decides what else goes in:
+
+| `accessTokenContent` | The token carries                                                                                                                                 |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| unset                | `factors` and `claims` for an ordinary session. The `sessionToken` alone for a session with its own `audience` or an OAuth grant (`claims.oauth`) |
+| `'session'`          | `factors` and `claims`, for every session                                                                                                         |
+| `'reference'`        | The `sessionToken` alone, for every session                                                                                                       |
+| `['plan', 'role']`   | Those `claims` only, without `factors`, for every session                                                                                         |
+
+Set it to `'reference'` unless a client reads the token's claims, or list the ones it reads. Under the default, an ordinary session's claims are visible to its own client, so keep internal data out of them.
+
 #### A session's expiry is fixed
 
 A session ends at the `expiresAt` it was created with. `rotateSession` and `updateSession` carry it forward, so re-verifying a factor (a step-up) cannot keep a session alive: rotated 29 days into a 30-day session, it still ends a day later. The cache entry is rewritten with the time that is left as its TTL, and a session already past its expiry is refused with a 401. Pass `expiration` to either method to move `expiresAt` to `now + expiration` deliberately.
+
+A refresh token expires with its session at the latest: its `exp` is the sooner of `refreshExpiresIn` and the session's `expiresAt`. `expiresIn` is therefore how long a sign-in lasts, however long `refreshExpiresIn` is. After extending a session with `updateSession`, issue new tokens: the refresh token the client holds keeps the earlier expiry.
 
 #### Refresh-token rotation and theft detection
 
@@ -317,9 +332,10 @@ Some clients present one refresh token twice without being compromised: MCP host
 new AuthenticationSessionServiceOptions(
   'https://auth.example.com',
   'https://api.example.com',
-  Duration.fromObject({ hours: 1 }),
+  Duration.fromObject({ days: 30 }),
   Duration.fromObject({ days: 30 }),
   Duration.fromObject({ seconds: 30 }), // refreshReuseGrace
+  Duration.fromObject({ hours: 1 }), // accessTokenExpiresIn
 );
 ```
 
@@ -502,6 +518,8 @@ const passwordFactors = container.get(PasswordFactorService);
 const factor = await passwordFactors.createPasswordFactor(user.id, password);
 
 // Verify on sign-in (rate-limited; throws 401 on bad credentials, 429 if rate-limited).
+// A missing factor, an inactive one, and a wrong password are the same 401 (`invalid_credentials`);
+// `reset_password` is answered only when the password was right.
 // Returns the verified factor (use `.id` to record which factor satisfied authentication).
 const verified = await passwordFactors.verifyPassword(user.id, submittedPassword);
 
@@ -514,6 +532,14 @@ const changed = await passwordFactors.changePassword(user.id, newPassword);
 // Remove the factor
 await passwordFactors.deleteFactor(user.id);
 ```
+
+**A changed password signs everyone else out.** `updatePasswordFactor`, `changePassword`, and `deleteFactor` revoke the actor's sessions with reason `'credential_change'` when an `AuthenticationSessionService` is bound, so whoever signed in with the old password loses access. That includes the session making the request, so on a "change my password" route name it and it stays signed in:
+
+```typescript
+await passwordFactors.updatePasswordFactor(user.id, newPassword, false, { keepSessionToken: session.sessionToken });
+```
+
+Pass `{ revokeSessions: false }` to leave every session alive. Each revocation records `password.sessions_revoked`; with no session service bound, nothing is revoked and `password.sessions_not_revoked` is recorded instead.
 
 For sign-up flows that collect a password before the actor record exists, use the two-step registration flow instead. `registerPasswordFactor` validates strength, hashes the password, and stages it in the cache for 10 minutes; `createPasswordFactorFromRegistration` binds it to an actor:
 
@@ -667,6 +693,8 @@ An actor has at most one open authenticator setup and one open passkey setup. Ev
 
 - **With a `binding`** (an opaque string such as a digest of the session token): a call with the same binding resumes the open setup; a call with another binding, or with none, supersedes it and issues a fresh secret. Only the binding's SHA-256 is cached.
 - **Without a binding**, only a caller naming the setup by its own `registrationId` resumes it (and only a setup started without a binding). An id-less call with no binding always gets a fresh secret and `alreadyRegistered: false`.
+
+A registration completes once. For email, phone, authenticator, and passkey factors alike, a valid proof spends the registration before the factor is created: of two concurrent completions one creates a factor and the other is refused (HTTP 404, or 401 for a passkey). If your repository's `createFactor` then fails, the user starts a new registration.
 
 Completion takes the same binding as its last argument: `createAuthenticatorFactorFromRegistration(actorId, registrationId, code, binding)` and `createFidoFactorFromRegistration(actorId, registrationId, credential, binding)`. A setup started with a binding is refused with HTTP 400 `{ binding: 'invalid binding' }` when the binding is missing or different, before the code or attestation is checked. A setup started without one, including one cached by a release that had no bindings, completes as before.
 
@@ -1505,7 +1533,7 @@ A remote MCP server protected by OAuth needs an authorization server that its cl
 
 **Your app owns the HTTP.** Every method answers a structured result or throws an `OAuthError` carrying its RFC code. The RFC endpoints need RFC 6749 error bodies, which the default error renderer does not produce, so render `error.toBody()` with `error.statusCode` and `error.headers` yourself. You also own the consent page, the session claims you consent with, and revoking a grant.
 
-**A grant is a session.** Exchanging a code mints an ordinary `AuthenticationSessionService` session for the consenting user, carrying their claims and factors plus `claims.oauth` (`{ clientId, clientName?, resource, scope, grantId? }`). Its audience is the resource, so its tokens are refused by every `lookupSessionFromJwt` call that does not ask for that resource. Scopes are advertised and echoed; a route requires one with `SESSION_SCOPE_POLICY` (below).
+**A grant is a session.** Exchanging a code mints an ordinary `AuthenticationSessionService` session for the consenting user, carrying their claims and factors plus `claims.oauth` (`{ clientId, clientName?, resource, scope, grantId? }`). Its audience is the resource, so its tokens are refused by every `lookupSessionFromJwt` call that does not ask for that resource. Scopes are advertised and echoed; a route requires one with `SESSION_SCOPE_POLICY` (below). The access token itself carries only the `sessionToken` ([what an access token carries](#what-an-access-token-carries)), so the client cannot read the user's claims from it.
 
 ```typescript
 import {
@@ -1630,15 +1658,15 @@ authoritative server-side record stored in cache. JWTs issued from this
 session are short-lived signed references — revoke the session to invalidate
 all tokens derived from it.
 
-| Property         | Type                            | Description                                                            |
-| ---------------- | ------------------------------- | ---------------------------------------------------------------------- |
-| `subject`        | `string`                        | Subject identifier (typically a user id)                               |
-| `sessionToken`   | `string`                        | Opaque random token used as the cache key and embedded in JWTs         |
-| `issuedAt`       | `DateTime`                      | When the session was originally issued                                 |
-| `lastAccessedAt` | `DateTime`                      | When the session was last accessed                                     |
-| `expiresAt`      | `DateTime`                      | When the session expires                                               |
-| `factors`        | `AuthenticationSessionFactor[]` | MFA factors satisfied in this session                                  |
-| `claims`         | `Record<string, unknown>`       | Arbitrary key/value claims to embed in tokens issued from this session |
+| Property         | Type                            | Description                                                                               |
+| ---------------- | ------------------------------- | ----------------------------------------------------------------------------------------- |
+| `subject`        | `string`                        | Subject identifier (typically a user id)                                                  |
+| `sessionToken`   | `string`                        | Opaque random token used as the cache key and embedded in JWTs                            |
+| `issuedAt`       | `DateTime`                      | When the session was originally issued                                                    |
+| `lastAccessedAt` | `DateTime`                      | When the session was last accessed                                                        |
+| `expiresAt`      | `DateTime`                      | When the session expires                                                                  |
+| `factors`        | `AuthenticationSessionFactor[]` | MFA factors satisfied in this session                                                     |
+| `claims`         | `Record<string, unknown>`       | Arbitrary key/value claims; `accessTokenContent` decides whether access tokens carry them |
 
 ### `AuthenticationSessionFactor`
 
@@ -1734,7 +1762,7 @@ Abstract base class. Implement `verify(username: string, password: string): Prom
 | `lookupSessionFromJwt(jwt, ignoreExpiration?, expectedAudience?)`                        | `Promise<{ session, jwtPayload }>`                       | Validate an access JWT for the expected audience and retrieve its session                                                                                                                                       |
 | `getSession(token)`                                                                      | `Promise<AuthenticationSession \| undefined>`            | Retrieve a session by token                                                                                                                                                                                     |
 | `getSessionsForSubject(subject)`                                                         | `Promise<AuthenticationSession[]>`                       | Get all active sessions for a subject                                                                                                                                                                           |
-| `revokeAllForSubject(subject, reason?)`                                                  | `Promise<number>`                                        | Revoke every active session for a subject; returns how many were revoked                                                                                                                                        |
+| `revokeAllForSubject(subject, reason?, options?)`                                        | `Promise<number>`                                        | Revoke every active session for a subject, except `options.exceptSessionToken`; returns how many were revoked                                                                                                   |
 | `issueTokenForSession(sessionToken, accessTokenExpiresIn?)`                              | `Promise<AuthenticationToken>`                           | Issue an access token AND a single-use refresh token; the lifetime overrides the access token's for this call                                                                                                   |
 | `refreshSession(refreshToken, expectedAudience?, guard?)`                                | `Promise<AuthenticationToken>`                           | Rotate the refresh token's `jti`; revokes the family on replay; `guard` can refuse                                                                                                                              |
 | `revokeByRefreshToken(refreshToken, expectedAudience?)`                                  | `Promise<{ subject; sessionToken; count } \| undefined>` | End a refresh token's session family for a logout, without spending the `jti`; never throws                                                                                                                     |
@@ -1759,7 +1787,7 @@ Server-side session record stored in cache. Time fields are Luxon `DateTime` ins
 | `expiresAt`        | `DateTime`                        | When the session expires.                                                                    |
 | `lastAccessedAt`   | `DateTime`                        | When the session was most recently accessed.                                                 |
 | `factors`          | `AuthenticationSessionFactor[]`   | Factors satisfied during this session.                                                       |
-| `claims`           | `Record<string, unknown>`         | Arbitrary claims to embed in tokens issued from this session.                                |
+| `claims`           | `Record<string, unknown>`         | Arbitrary claims; `accessTokenContent` decides whether access tokens carry them.             |
 | `familyId`         | `string \| undefined`             | Refresh-token family this session belongs to. Carried across `rotateSession`.                |
 | `device`           | `SessionDevice \| undefined`      | Where the session began, when the application supplied it.                                   |
 | `audience`         | `string \| string[] \| undefined` | The `aud` its tokens carry when not the service default. Carried across `rotateSession`.     |
@@ -1898,19 +1926,19 @@ registry.register(PolicyService).useClass(AuthPolicyService).asSingleton();
 
 Manages password factors with PBKDF2-SHA512 hashing, password-reuse prevention, and rate-limited verification. Strength checks are delegated to an injected `PasswordStrengthProvider`. Requires that provider, a `RateLimiterCompatibleAbstract` (from `rate-limiter-flexible`), and a `CacheProvider` (used by the staged-registration flow) registered in the DI container.
 
-| Method                                                          | Returns                                                                                            | Description                                                                                                                                  |
-| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `createPasswordFactor(actorId, password, needsReset?)`          | `Promise<PasswordFactor>`                                                                          | Validate strength via `PasswordStrengthProvider` and persist a new factor; throws HTTP 409 if one already exists. Returns the new factor     |
-| `registerPasswordFactor(password, registrationId?)`             | `Promise<{ registrationId, expiresAt: DateTime, issuedAt: DateTime, alreadyRegistered: boolean }>` | Validate strength and stage a hashed registration in the cache for 10 minutes (idempotent — `alreadyRegistered` is `true` on a cache hit)    |
-| `createPasswordFactorFromRegistration(actorId, registrationId)` | `Promise<PasswordFactor>`                                                                          | Complete a staged registration; throws HTTP 404 when the registration is missing or expired                                                  |
-| `hasPendingRegistration(registrationId)`                        | `Promise<boolean>`                                                                                 | Check whether a staged registration is still cached and unexpired                                                                            |
-| `updatePasswordFactor(actorId, password, needsReset?)`          | `Promise<PasswordFactor>`                                                                          | Replace the password after strength check and reuse check against the last 10 passwords. Returns the updated factor                          |
-| `verifyPassword(actorId, password)`                             | `Promise<PasswordFactor>`                                                                          | Verify against the stored hash with rate limiting; throws HTTP 401 on bad credentials, HTTP 429 if rate-limited. Returns the verified factor |
-| `changePassword(actorId, password)`                             | `Promise<PasswordFactor>`                                                                          | Set a new password and clear the `needsReset` flag. Returns the updated factor                                                               |
-| `checkPasswordStrength(password, ...userInputs)`                | `Promise<{ valid: boolean, score: number, feedback }>`                                             | Pass-through to `PasswordStrengthProvider.checkStrength` for live strength feedback (e.g. a sign-up form meter)                              |
-| `ensurePasswordStrength(password, ...userInputs)`               | `Promise<void>`                                                                                    | Pass-through to `PasswordStrengthProvider.ensureStrength`; throws HTTP 400 when the password is below the strength threshold                 |
-| `clearRateLimit(actorId)`                                       | `Promise<void>`                                                                                    | Reset the verify-password rate-limiter counter for an actor (e.g. after an out-of-band recovery)                                             |
-| `deleteFactor(actorId)`                                         | `Promise<void>`                                                                                    | Permanently remove the actor's password factor                                                                                               |
+| Method                                                           | Returns                                                                                            | Description                                                                                                                                                                                                                                                                          |
+| ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `createPasswordFactor(actorId, password, needsReset?)`           | `Promise<PasswordFactor>`                                                                          | Validate strength via `PasswordStrengthProvider` and persist a new factor; throws HTTP 409 if one already exists. Returns the new factor                                                                                                                                             |
+| `registerPasswordFactor(password, registrationId?)`              | `Promise<{ registrationId, expiresAt: DateTime, issuedAt: DateTime, alreadyRegistered: boolean }>` | Validate strength and stage a hashed registration in the cache for 10 minutes (idempotent — `alreadyRegistered` is `true` on a cache hit)                                                                                                                                            |
+| `createPasswordFactorFromRegistration(actorId, registrationId)`  | `Promise<PasswordFactor>`                                                                          | Complete a staged registration; throws HTTP 404 when the registration is missing or expired                                                                                                                                                                                          |
+| `hasPendingRegistration(registrationId)`                         | `Promise<boolean>`                                                                                 | Check whether a staged registration is still cached and unexpired                                                                                                                                                                                                                    |
+| `updatePasswordFactor(actorId, password, needsReset?, options?)` | `Promise<PasswordFactor>`                                                                          | Replace the password after strength check and reuse check against the last 10 passwords, then revoke the actor's sessions (`options`: `keepSessionToken`, `revokeSessions`). Returns the updated factor                                                                              |
+| `verifyPassword(actorId, password)`                              | `Promise<PasswordFactor>`                                                                          | Verify against the stored hash with rate limiting; throws HTTP 401 `invalid_credentials` for a wrong password and a missing or inactive factor alike, HTTP 401 `reset_password` for a right password on a `needsReset` factor, HTTP 429 if rate-limited. Returns the verified factor |
+| `changePassword(actorId, password, options?)`                    | `Promise<PasswordFactor>`                                                                          | Set a new password, clear the `needsReset` flag, and revoke the actor's sessions (same `options`). Returns the updated factor                                                                                                                                                        |
+| `checkPasswordStrength(password, ...userInputs)`                 | `Promise<{ valid: boolean, score: number, feedback }>`                                             | Pass-through to `PasswordStrengthProvider.checkStrength` for live strength feedback (e.g. a sign-up form meter)                                                                                                                                                                      |
+| `ensurePasswordStrength(password, ...userInputs)`                | `Promise<void>`                                                                                    | Pass-through to `PasswordStrengthProvider.ensureStrength`; throws HTTP 400 when the password is below the strength threshold                                                                                                                                                         |
+| `clearRateLimit(actorId)`                                        | `Promise<void>`                                                                                    | Reset the verify-password rate-limiter counter for an actor (e.g. after an out-of-band recovery)                                                                                                                                                                                     |
+| `deleteFactor(actorId, options?)`                                | `Promise<void>`                                                                                    | Permanently remove the actor's password factor and revoke the actor's sessions (same `options`)                                                                                                                                                                                      |
 
 ### `PasswordFactorRepository`
 

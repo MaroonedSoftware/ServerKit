@@ -30,6 +30,12 @@ describe('bigIntReplacer', () => {
 });
 
 describe('bigIntReviver', () => {
+  it('converts up to 1000 digits and leaves anything longer a string', () => {
+    const longest = '9'.repeat(1000);
+    expect(bigIntReviver('', `-${longest}n`)).toBe(BigInt(`-${longest}`));
+    expect(bigIntReviver('', `${longest}9n`)).toBe(`${longest}9n`);
+  });
+
   it('should convert bigint string to BigInt', () => {
     expect(bigIntReviver('', '100n')).toBe(100n);
   });

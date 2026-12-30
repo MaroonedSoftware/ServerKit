@@ -197,3 +197,22 @@ describe('a refresh token presented as an access token', () => {
     });
   });
 });
+
+describe('an empty audience list', () => {
+  it('refuses every token when passed as the expected audience', async () => {
+    const session = await service.createSession('user-1', {}, factor);
+    const { accessToken, refreshToken } = await service.issueTokenForSession(session.sessionToken);
+
+    await expect(service.lookupSessionFromJwt(accessToken, false, [])).rejects.toMatchObject({ statusCode: 401 });
+    await expect(service.refreshSession(refreshToken!, [])).rejects.toMatchObject({ statusCode: 401 });
+    await expect(service.revokeByRefreshToken(refreshToken!, [])).resolves.toBeUndefined();
+
+    expect(failureReasons()).toEqual(['audience_mismatch', 'audience_mismatch', 'audience_mismatch']);
+    // None of them spent the refresh token or ended the session.
+    await expect(service.refreshSession(refreshToken!)).resolves.toBeDefined();
+  });
+
+  it.each([[[]], [''], [['console', '']]])('is refused as the configured audience: %j', audience => {
+    expect(() => new AuthenticationSessionServiceOptions('issuer', audience, Duration.fromObject({ minutes: 15 }))).toThrow(/audience/);
+  });
+});

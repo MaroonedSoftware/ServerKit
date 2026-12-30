@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DateTime, Duration } from 'luxon';
+import jsonwebtoken from 'jsonwebtoken';
 import type { CacheProvider } from '@maroonedsoftware/cache';
 import { Logger } from '@maroonedsoftware/logger';
 import { AuthenticationSessionService, AuthenticationSessionServiceOptions } from '../../src/authentication.session.service.js';
@@ -142,5 +143,44 @@ describe('a session keeps its absolute expiry', () => {
 
     await expect(service.rotateSession(created.sessionToken)).rejects.toMatchObject({ statusCode: 401 });
     expect(cache.add).not.toHaveBeenCalledWith(`auth_session_successor_${created.sessionToken}`, expect.anything(), expect.anything());
+  });
+});
+
+describe('a refresh token', () => {
+  const expOf = (token: string | undefined) => (jsonwebtoken.decode(token!) as { exp: number }).exp;
+
+  it('expires with a session shorter than the refresh lifetime', async () => {
+    const session = await service.createSession('user-1', {}, factor(), Duration.fromObject({ hours: 1 }));
+
+    const { refreshToken } = await service.issueTokenForSession(session.sessionToken);
+
+    expect(expOf(refreshToken)).toBe(session.expiresAt.toUnixInteger());
+  });
+
+  it('is not extended past the session by a refresh or a rotation', async () => {
+    const session = await service.createSession('user-1', {}, factor());
+    const { refreshToken } = await service.issueTokenForSession(session.sessionToken);
+    advance(Duration.fromObject({ days: 29, milliseconds: 250 }));
+
+    const refreshed = await service.refreshSession(refreshToken!);
+    const rotated = await service.rotateSession(session.sessionToken);
+
+    expect(expOf(refreshed.refreshToken)).toBe(session.expiresAt.toUnixInteger());
+    expect(expOf(rotated.refreshToken)).toBe(session.expiresAt.toUnixInteger());
+  });
+
+  it('keeps the configured lifetime when the session lasts longer', async () => {
+    const session = await service.createSession('user-1', {}, factor(), Duration.fromObject({ days: 90 }));
+
+    const { refreshToken } = await service.issueTokenForSession(session.sessionToken);
+
+    expect(expOf(refreshToken)).toBe(DateTime.utc().plus(SESSION_LIFETIME).toUnixInteger());
+  });
+
+  it('is not issued for a session past its expiry that the cache still holds', async () => {
+    const session = await service.createSession('user-1', {}, factor(), Duration.fromObject({ hours: 1 }));
+    advance(Duration.fromObject({ hours: 1 }));
+
+    await expect(service.issueTokenForSession(session.sessionToken)).rejects.toMatchObject({ statusCode: 401 });
   });
 });

@@ -60,16 +60,32 @@ export const assertBodyExpectation = (request: BodyGateRequest, contentTypes: st
   throw httpError(411);
 };
 
+/** The statuses `raw-body` and `inflation` put on the errors they throw while reading a body. */
+const BODY_READ_STATUSES = [400, 413, 415] as const;
+
+/** The status a body-reading library put on its error, when it is one of {@link BODY_READ_STATUSES}. */
+const bodyReadStatus = (error: unknown) => {
+  if (typeof error !== 'object' || error === null || !('status' in error)) return undefined;
+  return BODY_READ_STATUSES.find(status => status === error.status);
+};
+
 /**
  * Parses a route body through the registered {@link ServerKitBodyParser}, normalising failures:
- * an `HttpError` thrown by a parser (a 400 for malformed JSON, a 413 for an oversized body, the
- * dispatcher's own 415) is rethrown as-is, and anything else becomes a **422** with the original
- * error as its cause.
+ *
+ * - an `HttpError` thrown by a parser (a 400 for malformed JSON, the dispatcher's own 415) is
+ *   rethrown as-is;
+ * - a failure to read the body keeps the status the reader gave it: **413** past the parser's
+ *   `limit`, **415** for an unsupported `Content-Encoding`, **400** for a body cut short or not
+ *   matching its `Content-Length`;
+ * - anything else becomes a **422**.
+ *
+ * The original error is the `cause` of the last two.
  *
  * @param parser - The body parser resolved from the request scope.
  * @param source - The raw request, or an object carrying it as `req`.
  * @returns The parsed value and raw bytes.
- * @throws {HttpError} A parser's own HTTP error, or 422 `Invalid request body format`.
+ * @throws {HttpError} A parser's own HTTP error, 400, 413, or 415 for a body that could not be read, or 422
+ *   `Invalid request body format`.
  */
 export const parseRouteBody = async (parser: ServerKitBodyParser, source: ServerKitBodySource): Promise<ServerKitParserResult> => {
   try {
@@ -77,6 +93,10 @@ export const parseRouteBody = async (parser: ServerKitBodyParser, source: Server
   } catch (error) {
     if (IsHttpError(error)) {
       throw error;
+    }
+    const status = bodyReadStatus(error);
+    if (status !== undefined) {
+      throw httpError(status).withCause(error as Error);
     }
     throw httpError(422)
       .withCause(error as Error)

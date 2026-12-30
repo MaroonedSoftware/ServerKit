@@ -7,7 +7,7 @@ import { errorPlugin } from '../../src/plugins/error.plugin.js';
 import { serverKitPlugin } from '../../src/serverkit.plugin.js';
 import { serverKitContextPlugin } from '../../src/plugins/serverkit.context.plugin.js';
 import { requirePolicy, type RequirePolicyOptions } from '../../src/hooks/require.policy.hook.js';
-import { createTestApp } from '../test.app.js';
+import { createTestApp, minimalPlugins } from '../test.app.js';
 
 const session = { sessionToken: 't', subject: 'alice', factors: [], claims: {} } as unknown as AuthenticationSession;
 
@@ -26,11 +26,47 @@ const build = async (current: AuthenticationSession, options?: RequirePolicyOpti
       ),
     ],
   });
-  app.get('/', { preHandler: [requirePolicy(options)] }, async () => 'ok');
+  app.get('/', { onRequest: [requirePolicy(options)] }, async () => 'ok');
   return { app, assert };
 };
 
 describe('requirePolicy (fastify)', () => {
+  describe('on a route that accepts a body', () => {
+    const refusing = async (phase: 'onRequest' | 'preValidation' | 'preHandler') => {
+      const { app, logger } = await createTestApp({
+        plugins: container => [
+          ...minimalPlugins(container),
+          serverKitPlugin('test.session', async instance =>
+            instance.addHook('onRequest', async request => {
+              request.authenticationSession = invalidAuthenticationSession;
+            }),
+          ),
+        ],
+      });
+      // A route plugin, as `setupRoutes` mounts one, so the check has to reach encapsulated routes.
+      app.register(async routes => {
+        routes.post('/', { config: { body: ['application/json'] }, [phase]: [requirePolicy({ policy: false })] }, async () => 'ok');
+      });
+      // Not JSON, so the answer shows whether the guard or the parser saw the request first.
+      const response = await app.inject({ method: 'POST', url: '/', headers: { 'content-type': 'application/json' }, payload: '{' });
+      return { response, warn: logger.warn };
+    };
+
+    it('refuses the caller before the body is parsed when it runs in onRequest', async () => {
+      const { response, warn } = await refusing('onRequest');
+
+      expect(response.statusCode).toBe(401);
+      expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('has requirePolicy in'));
+    });
+
+    it.each(['preValidation', 'preHandler'] as const)('warns at startup when it is in %s, which runs after the body is read', async phase => {
+      const { response, warn } = await refusing(phase);
+
+      expect(response.statusCode).toBe(400);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`Route POST / has requirePolicy in ${phase}`));
+    });
+  });
+
   it('answers 401 with WWW-Authenticate when the session is invalid', async () => {
     const { app, assert } = await build(invalidAuthenticationSession);
 

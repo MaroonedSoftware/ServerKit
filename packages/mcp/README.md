@@ -304,7 +304,7 @@ async handle(args: Record<string, unknown>, context: McpToolContext) {
 
 ## Serving MCP
 
-You own the route. Add `bodyParserMiddleware(['application/json'])` first (ServerKit puts the parsed payload on `ctx.parsedBody`, never on koa's `ctx.request.body`), gate it with `requirePolicy({ policy: false })`, build an `McpRequestContext` from `ctx`, and dispatch. The mode is chosen from `McpConfig.sessionMode`. On Fastify the same context values come from `request.requestId`, `request.logger`, `request.authenticationSession`, and `request.container`, accepted content types go in the route's `config.body`, and the guard goes in `preHandler`.
+You own the route. Add `bodyParserMiddleware(['application/json'])` first (ServerKit puts the parsed payload on `ctx.parsedBody`, never on koa's `ctx.request.body`), gate it with `requirePolicy({ policy: false })`, build an `McpRequestContext` from `ctx`, and dispatch. The mode is chosen from `McpConfig.sessionMode`. On Fastify the same context values come from `request.requestId`, `request.logger`, `request.authenticationSession`, and `request.container`, accepted content types go in the route's `config.body`, and the guard goes in `onRequest`.
 
 Authentication has already happened by the time the route runs: the authentication stack resolved the `Authorization` header into `ctx.authenticationSession`. `{ policy: false }` rejects an unauthenticated caller with 401 without applying the MFA policy, which a shared-token session cannot satisfy. See [Authentication](#authentication).
 

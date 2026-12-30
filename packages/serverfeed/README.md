@@ -84,18 +84,18 @@ See [`@maroonedsoftware/koa/serverfeed`](../koa#server-feed-sse-endpoint) for th
 
 ### `ServerFeed`
 
-| Member                                                | Description                                                                                  |
-| ----------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `new ServerFeed(options?)`                            | `bufferSize` (default 1000), `snapshotCap` (default 500), `now` (epoch-ms clock, for tests). |
-| `publish(input): ServerFeedEvent`                     | Publish a raw event; the bus assigns a monotonic `id` and (unless given) `ts`.               |
-| `progress(source, correlationId, progress, message?)` | Step progress; `error` level when `status === 'failed'`, else `info`.                        |
-| `status(source, correlationId, message, data?)`       | A status/feedback line at `info`.                                                            |
-| `log(level, source, message, data?)`                  | Mirror a log line onto the bus (used by the logger bridge).                                  |
-| `reportError(source, err, correlationId?)`            | An error; an `Error` is flattened to `message` + `data.stack`.                               |
-| `heartbeat(source, correlationId?, data?)`            | A `debug` liveness ping, excluded from the snapshot map.                                     |
-| `onEvent(filter, listener): () => void`               | Subscribe to matching live events; returns an unsubscribe function.                          |
-| `replaySince(lastId, filter?)`                        | Buffered events newer than `lastId`, plus a `gap` flag for a stale resume point.             |
-| `snapshot(filter?)`                                   | Latest progress/status/error event per correlation key.                                      |
+| Member                                                | Description                                                                                                                     |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `new ServerFeed(options?)`                            | `bufferSize` (default 1000), `snapshotCap` (default 500), `now` (epoch-ms clock, for tests), `includeStacks` (default `false`). |
+| `publish(input): ServerFeedEvent`                     | Publish a raw event; the bus assigns a monotonic `id` and (unless given) `ts`.                                                  |
+| `progress(source, correlationId, progress, message?)` | Step progress; `error` level when `status === 'failed'`, else `info`.                                                           |
+| `status(source, correlationId, message, data?)`       | A status/feedback line at `info`.                                                                                               |
+| `log(level, source, message, data?)`                  | Mirror a log line onto the bus (used by the logger bridge).                                                                     |
+| `reportError(source, err, correlationId?)`            | An error; an `Error` is flattened to `message`, plus `data.stack` with `includeStacks`.                                         |
+| `heartbeat(source, correlationId?, data?)`            | A `debug` liveness ping, excluded from the snapshot map.                                                                        |
+| `onEvent(filter, listener): () => void`               | Subscribe to matching live events; returns an unsubscribe function.                                                             |
+| `replaySince(lastId, filter?)`                        | Buffered events newer than `lastId`, plus a `gap` flag for a stale resume point.                                                |
+| `snapshot(filter?)`                                   | Latest progress/status/error event per correlation key.                                                                         |
 
 ### Event contract (`server.feed.event.ts`)
 
@@ -106,7 +106,7 @@ See [`@maroonedsoftware/koa/serverfeed`](../koa#server-feed-sse-endpoint) for th
 
 ## Logger bridge
 
-The `@maroonedsoftware/serverfeed/logger` subpath adds `ServerFeedLogger`, a decorator that mirrors qualifying log lines onto the bus, so the existing logger interface feeds a realtime console without every caller learning a new API. By default only `warn`+`error` are forwarded (`info`/`debug` are chatty; `trace` is never mirrored); pass a lower minimum bus level to widen that.
+The `@maroonedsoftware/serverfeed/logger` subpath adds `ServerFeedLogger`, a decorator that mirrors qualifying log lines onto the bus, so the existing logger interface feeds a realtime console without every caller learning a new API. By default only `warn`+`error` are forwarded (`info`/`debug` are chatty; `trace` is never mirrored); pass a lower minimum bus level to widen that. Only the message is mirrored. What was logged with it often holds what a response must not (internal error details, request data), and every subscriber would receive it, so it stays in the inner logger unless you pass `{ forwardParams: true }`.
 
 `@maroonedsoftware/logger` is an **optional peer** of this package, needed only for this subpath — the bare bus installs without it. The bridge lives here rather than in the logger package so `@maroonedsoftware/logger` stays standalone, with no dependencies of any kind.
 
@@ -124,9 +124,9 @@ registry.register(Logger).useInstance(new ServerFeedLogger(new ConsoleLogger(), 
 const chatty = new ServerFeedLogger(new ConsoleLogger(), feed, 'info');
 ```
 
-| Constructor                                               | Description                                                                                                                                  |
-| --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `new ServerFeedLogger(inner, feed, minBusLevel = 'warn')` | Delegates every call to `inner` and mirrors lines at or above `minBusLevel` (never `trace`) onto `feed` as `log` events with source `'log'`. |
+| Constructor                                                         | Description                                                                                                                                                                                                                         |
+| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `new ServerFeedLogger(inner, feed, minBusLevel = 'warn', options?)` | Delegates every call to `inner` and mirrors lines at or above `minBusLevel` (never `trace`) onto `feed` as `log` events with source `'log'`. `options.forwardParams` (default `false`) adds the logged parameters as `data.params`. |
 
 ## License
 

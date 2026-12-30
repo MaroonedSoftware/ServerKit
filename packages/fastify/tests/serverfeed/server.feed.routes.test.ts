@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { ServerFeed } from '@maroonedsoftware/serverfeed';
 import { invalidAuthenticationSession, type AuthenticationSession } from '@maroonedsoftware/authentication';
 import type { ServerKitModule } from '@maroonedsoftware/servercore';
-import { serverFeedRoutes } from '../../src/serverfeed/server.feed.routes.js';
+import { serverFeedRoutes, type ServerFeedRoutesOptions } from '../../src/serverfeed/server.feed.routes.js';
 import * as subpath from '../../src/serverfeed.js';
 import { ServerKitServerBuilder } from '../../src/serverkit.server.builder.js';
 import { serverKitPlugin } from '../../src/serverkit.plugin.js';
@@ -27,6 +27,10 @@ const withSession = (current: AuthenticationSession) => (container: Parameters<t
 ];
 
 describe('serverFeedRoutes (fastify)', () => {
+  it('refuses to be built without a policy', () => {
+    expect(() => serverFeedRoutes({} as ServerFeedRoutesOptions)).toThrow(/needs a policy/);
+  });
+
   it('streams the replayed backlog over SSE and drains on the signal', async () => {
     const feed = new ServerFeed();
     feed.status('render', 'a', 'r1');

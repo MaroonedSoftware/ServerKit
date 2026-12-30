@@ -1,9 +1,10 @@
-import type { FastifyError, FastifyInstance, FastifyPluginAsync, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
+import type { FastifyError, FastifyInstance, FastifyPluginAsync, FastifyRequest, onRequestAsyncHookHandler } from 'fastify';
 import type {} from '@maroonedsoftware/fastify';
 import { httpError, HttpStatusMap, IsServerkitError, type HttpStatusCodes } from '@maroonedsoftware/errors';
 import type { Logger } from '@maroonedsoftware/logger';
 import { SCIM_MEDIA_TYPE } from '../scim.media.type.js';
 import { createScimRouteTable, scimServicesFrom, type ScimEndpointOptions, type ScimServices } from '../http/scim.endpoints.js';
+import { resolveScimRouteGuards, type ScimRouteGuards } from '../http/scim.route.guards.js';
 import { ScimUserService } from '../services/scim.user.service.js';
 import { ScimGroupService } from '../services/scim.group.service.js';
 import { ScimServiceProviderService } from '../services/scim.service.provider.service.js';
@@ -15,8 +16,13 @@ import { renderScimError, scimNotFoundBody } from '../http/scim.error.render.js'
  * with each request (see {@link fromRequestContainer}).
  */
 export type ScimRoutesOptions = ScimEndpointOptions<FastifyRequest> & {
-  /** Optional `preHandler` hooks run on every route (e.g. `requireScimScope('scim')`). */
-  routeGuards?: preHandlerAsyncHookHandler[];
+  /**
+   * `onRequest` hooks run on every route (e.g. `[requireScimScope('scim')]`), so a refused request's
+   * body is never read and `request.body` is not set yet. Required and non-empty, since without it
+   * anyone can create and delete accounts. Pass `'none'` to mount the routes open, when something in
+   * front of them authenticates.
+   */
+  routeGuards: ScimRouteGuards<onRequestAsyncHookHandler>;
 };
 
 /**
@@ -109,6 +115,7 @@ const logFailure = (request: FastifyRequest, error: unknown, status: number): vo
  *
  * @param options - Services, guards, paging cap, and `baseUrl`.
  * @returns An encapsulated Fastify plugin.
+ * @throws {ServerkitError} When `routeGuards` is missing or empty.
  *
  * @example
  * ```typescript
@@ -131,7 +138,7 @@ const logFailure = (request: FastifyRequest, error: unknown, status: number): vo
 export const scimRoutes = (options: ScimRoutesOptions): FastifyPluginAsync => {
   const routes = createScimRouteTable(options);
   const servicesFor = scimServicesFrom(options);
-  const guards = options.routeGuards ?? [];
+  const guards = resolveScimRouteGuards(options.routeGuards);
 
   return async (app: FastifyInstance): Promise<void> => {
     // Fastify's built-in JSON parser present means ServerKit's catch-all is not, so nothing would
@@ -159,7 +166,7 @@ export const scimRoutes = (options: ScimRoutesOptions): FastifyPluginAsync => {
       app.route({
         method: route.method,
         url: route.path,
-        preHandler: guards,
+        onRequest: guards,
         config: route.body ? { body: SCIM_BODY_TYPES } : {},
         handler: async (request, reply) => {
           const response = await route.handler({

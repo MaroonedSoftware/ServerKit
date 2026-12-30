@@ -135,6 +135,20 @@ await store.upsertMinutes(buckets, 'otlp');
 
 Gauges and up-down sums are read as values; monotonic sums and histograms contribute their increase, with cumulative series differenced against their previous point. Exponential histograms and summaries are counted as unsupported. Senders must use `http/json`, not protobuf.
 
+What a sender can make the receiver keep is bounded. Points over a limit are counted in `dropped`:
+
+| Option             | Default | Limits                                                                                 |
+| ------------------ | ------- | -------------------------------------------------------------------------------------- |
+| `maxSeriesPerName` | 50      | label sets kept per metric name                                                        |
+| `maxNames`         | 500     | metric names kept                                                                      |
+| `maxNameLength`    | 255     | characters in a metric name                                                            |
+| `maxLabelsLength`  | 2048    | characters in a label set's `labelsKey`                                                |
+| `maxAge`           | 1 day   | how far before now a point may be timed. Raise it to accept a backfill                 |
+| `maxAhead`         | 1 hour  | how far after now a point may be timed                                                 |
+| `idleAfter`        | 1 day   | how long a series keeps its place, and its cumulative baseline, without a single point |
+
+Infinite values, and names or labels containing `U+0000`, are counted as unsupported: PostgreSQL would refuse them, and with them the whole batch.
+
 ## Reading an aggregate
 
 | Kind     | Read                                        |

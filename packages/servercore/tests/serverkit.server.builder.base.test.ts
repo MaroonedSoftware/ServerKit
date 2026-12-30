@@ -234,6 +234,90 @@ describe('ServerKitServerBuilderBase', () => {
       await builder.setup(config, logger, [failing]);
 
       await expect(builder.start(0)).rejects.toBe(error);
+      process.exitCode = undefined;
+    });
+
+    it('closes the server and marks the exit failing when a start hook throws', async () => {
+      const error = new Error('start boom');
+      const before = createModule({ name: 'before' });
+      const failing = createModule({ name: 'failing', start: vi.fn(async () => Promise.reject(error)) });
+      const after = createModule({ name: 'after', ready: vi.fn(async () => {}) });
+      const builder = new TestServerBuilder();
+      await builder.setup(config, logger, [before, failing, after]);
+
+      await expect(builder.start(0)).rejects.toBe(error);
+
+      expect(logger.error).toHaveBeenCalledWith(error, { crash: 'startFailed' });
+      expect(process.exitCode).toBe(1);
+      process.exitCode = undefined;
+      await vi.waitFor(() => expect(exitSpy).toHaveBeenCalled());
+      expect(before.shutdown).toHaveBeenCalledTimes(1);
+      expect(after.start).not.toHaveBeenCalled();
+      expect(after.ready).not.toHaveBeenCalled();
+    });
+
+    it('leaves the server listening after a failed start hook with closeOnStartFailure: false', async () => {
+      const error = new Error('start boom');
+      const failing = createModule({ start: vi.fn(async () => Promise.reject(error)) });
+      const builder = new TestServerBuilder();
+      await builder.setup(config, logger, [failing]);
+
+      await expect(builder.start(0, { closeOnStartFailure: false })).rejects.toBe(error);
+
+      expect(builder.lifecycleSignal.aborted).toBe(false);
+      expect(process.exitCode).toBeUndefined();
+      builder.close();
+      await vi.waitFor(() => expect(failing.shutdown).toHaveBeenCalled());
+    });
+
+    it('on SIGTERM mid-boot, skips the remaining start hooks and waits for the one in flight', async () => {
+      const calls: string[] = [];
+      let entered!: () => void;
+      const inFlight = new Promise<void>(resolve => (entered = resolve));
+      const slow = createModule({
+        name: 'slow',
+        start: vi.fn(async (_container: Container, signal: AbortSignal) => {
+          entered();
+          await new Promise(resolve => signal.addEventListener('abort', resolve));
+          await new Promise(resolve => setTimeout(resolve, 30));
+          calls.push('start unwound');
+          throw new Error('aborted');
+        }),
+        shutdown: vi.fn(async () => void calls.push('shutdown')),
+      });
+      const next = createModule({ name: 'next', ready: vi.fn(async () => {}) });
+      const builder = new TestServerBuilder();
+      await builder.setup(config, logger, [slow, next]);
+
+      const starting = builder.start(0);
+      await inFlight;
+      process.emit('SIGTERM');
+
+      server = await starting;
+      await builder.whenReady();
+      await vi.waitFor(() => expect(exitSpy).toHaveBeenCalled());
+      expect(calls).toEqual(['start unwound', 'shutdown']);
+      expect(next.start).not.toHaveBeenCalled();
+      expect(next.ready).not.toHaveBeenCalled();
+      expect(logger.error).toHaveBeenCalledWith(expect.objectContaining({ message: 'aborted' }));
+      expect(logger.info).not.toHaveBeenCalledWith('Server is running on port 0');
+      expect(process.exitCode).toBeUndefined();
+    });
+
+    it('abandons a start hook that ignores the signal once the grace period elapses', async () => {
+      let release!: () => void;
+      const stuck = createModule({ start: vi.fn(() => new Promise<void>(resolve => (release = resolve))) });
+      const builder = new TestServerBuilder();
+      await builder.setup(config, logger, [stuck]);
+
+      const starting = builder.start(0, { shutdownGraceMs: 20 });
+      await vi.waitFor(() => expect(stuck.start).toHaveBeenCalled());
+      process.emit('SIGTERM');
+
+      await vi.waitFor(() => expect(stuck.shutdown).toHaveBeenCalled());
+      expect(logger.warn).toHaveBeenCalledWith('Start phase did not unwind within 20ms; shutting down anyway');
+      release();
+      server = await starting;
     });
 
     it('serves requests once started', async () => {

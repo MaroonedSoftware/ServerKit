@@ -2,6 +2,9 @@ import { describe, it, expect, vi } from 'vitest';
 import { httpError } from '@maroonedsoftware/errors';
 import { assertBodyExpectation, parseRouteBody, type BodyGateRequest } from '../src/body.gate.js';
 import type { ServerKitBodyParser } from '../src/serverkit.bodyparser.js';
+import { JsonParser } from '../src/parsers/json.parser.js';
+import { TextParser } from '../src/parsers/text.parser.js';
+import { makeReq } from './parsers/helpers.js';
 import type { IncomingMessage } from 'node:http';
 
 const request = (overrides: Partial<BodyGateRequest> = {}): BodyGateRequest => ({
@@ -94,5 +97,34 @@ describe('parseRouteBody', () => {
       details: { body: 'Invalid request body format' },
       cause,
     });
+  });
+
+  describe('a body that cannot be read', () => {
+    const parserFor = (parser: JsonParser | TextParser) =>
+      ({ parse: (source: IncomingMessage) => parser.parse(source) }) as unknown as ServerKitBodyParser;
+
+    it('is a 413 past the limit of the parser', async () => {
+      const parser = parserFor(new TextParser({ limit: '4b' }));
+
+      await expect(parseRouteBody(parser, makeReq('too long'))).rejects.toMatchObject({ statusCode: 413, cause: { type: 'entity.too.large' } });
+    });
+
+    it('is a 415 for an unsupported Content-Encoding', async () => {
+      const parser = parserFor(new JsonParser({}));
+
+      await expect(parseRouteBody(parser, makeReq('{}', { 'content-encoding': 'nope' }))).rejects.toMatchObject({ statusCode: 415 });
+    });
+
+    it('is a 400 when it does not match its Content-Length', async () => {
+      const parser = parserFor(new JsonParser({}));
+
+      await expect(parseRouteBody(parser, makeReq('{}', { 'content-length': '9' }))).rejects.toMatchObject({ statusCode: 400 });
+    });
+  });
+
+  it.each([404, 500, '413'])('does not take a status of %s from an error that is not about reading the body', async status => {
+    const parser = { parse: vi.fn().mockRejectedValue(Object.assign(new Error('boom'), { status })) } as unknown as ServerKitBodyParser;
+
+    await expect(parseRouteBody(parser, req)).rejects.toMatchObject({ statusCode: 422 });
   });
 });

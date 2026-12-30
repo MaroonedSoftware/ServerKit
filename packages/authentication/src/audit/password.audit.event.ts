@@ -4,10 +4,13 @@ import type { AuditEvent } from './types.js';
 export type PasswordVerifyFailureReason =
   /** No password factor on the actor, or it has been deactivated. */
   | 'no_active_factor'
-  /** The factor is flagged `needsReset`, so it will not authenticate until changed. */
+  /** The password was right, but the factor is flagged `needsReset`, so it will not authenticate until changed. */
   | 'reset_required'
   /** The password did not match. */
   | 'invalid_password';
+
+/** Which credential change a session revocation followed. */
+export type PasswordCredentialAction = 'update' | 'change' | 'delete';
 
 /**
  * Password factor events.
@@ -44,6 +47,17 @@ export type PasswordAuditEvent =
   | AuditEvent<'password.changed', { factorId: string }>
   /** A password factor was removed from an actor. */
   | AuditEvent<'password.deleted', Record<string, never>>
+  /**
+   * The actor's sessions were revoked because the password was changed or removed.
+   * `count` leaves out the session the caller asked to keep.
+   */
+  | AuditEvent<'password.sessions_revoked', { action: PasswordCredentialAction; count: number }>
+  /**
+   * The password was changed or removed, but no `AuthenticationSessionService` is
+   * bound, so every session signed in with the old one still works. A
+   * misconfiguration alarm; a caller that opts out does not trigger it.
+   */
+  | AuditEvent<'password.sessions_not_revoked', { action: PasswordCredentialAction }>
   /**
    * An actor's password rate limit was cleared.
    *

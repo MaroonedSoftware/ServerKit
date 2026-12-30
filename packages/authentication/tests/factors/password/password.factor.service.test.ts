@@ -341,26 +341,35 @@ describe('PasswordFactorService', () => {
       expect(policyService.check).not.toHaveBeenCalled();
     });
 
-    it('throws 401 when the factor does not exist', async () => {
+    const invalidCredentials = { statusCode: 401, headers: { 'WWW-Authenticate': 'Bearer error="invalid_credentials"' } };
+
+    it('answers a missing factor like a wrong password, and spends a hash on it', async () => {
       repo.getFactor = vi.fn().mockResolvedValue(undefined);
-      await expect(service.verifyPassword('actor-1', 'strong-pass')).rejects.toMatchObject({ statusCode: 401 });
+      await expect(service.verifyPassword('actor-1', 'strong-pass')).rejects.toMatchObject(invalidCredentials);
+      expect(hashProvider.hash).toHaveBeenCalledWith('strong-pass');
     });
 
-    it('throws 401 when the factor is inactive', async () => {
-      repo.getFactor = vi.fn().mockResolvedValue(makePasswordFactor({ active: false }));
-      await expect(service.verifyPassword('actor-1', 'strong-pass')).rejects.toMatchObject({ statusCode: 401 });
+    it('answers an inactive factor like a wrong password, even when the password is right', async () => {
+      repo.getFactor = vi.fn().mockResolvedValue(makePasswordFactor({ active: false, value: hashPassword('strong-pass') }));
+      await expect(service.verifyPassword('actor-1', 'strong-pass')).rejects.toMatchObject(invalidCredentials);
+      expect(hashProvider.verify).toHaveBeenCalledOnce();
+      expect(rateLimiter.reward).not.toHaveBeenCalled();
     });
 
-    it('throws 401 when the factor needs reset', async () => {
+    it('asks for a reset only once the password is proven', async () => {
       const value = hashPassword('strong-pass');
       repo.getFactor = vi.fn().mockResolvedValue(makePasswordFactor({ needsReset: true, value }));
-      await expect(service.verifyPassword('actor-1', 'strong-pass')).rejects.toMatchObject({ statusCode: 401 });
+      await expect(service.verifyPassword('actor-1', 'strong-pass')).rejects.toMatchObject({
+        statusCode: 401,
+        headers: { 'WWW-Authenticate': 'Bearer error="reset_password"' },
+      });
+      await expect(service.verifyPassword('actor-1', 'wrong-password')).rejects.toMatchObject(invalidCredentials);
     });
 
     it('throws 401 when the password does not match', async () => {
       const value = hashPassword('actual-password');
       repo.getFactor = vi.fn().mockResolvedValue(makePasswordFactor({ value }));
-      await expect(service.verifyPassword('actor-1', 'wrong-password')).rejects.toMatchObject({ statusCode: 401 });
+      await expect(service.verifyPassword('actor-1', 'wrong-password')).rejects.toMatchObject(invalidCredentials);
       expect(rateLimiter.reward).not.toHaveBeenCalled();
     });
 

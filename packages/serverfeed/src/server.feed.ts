@@ -22,6 +22,11 @@ export interface ServerFeedOptions {
   snapshotCap?: number;
   /** Epoch-ms clock, injectable for tests. Defaults to the current time. */
   now?: () => number;
+  /**
+   * Put an `Error`'s stack in the `data.stack` of {@link ServerFeed.reportError} events. Default
+   * `false`, because every subscriber receives it, and a stack shows file paths and dependencies.
+   */
+  includeStacks?: boolean;
 }
 
 const DEFAULT_BUFFER = 1000;
@@ -44,6 +49,7 @@ export class ServerFeed {
   private readonly bufferSize: number;
   private readonly snapshotCap: number;
   private readonly clock: () => number;
+  private readonly includeStacks: boolean;
   private readonly ring: ServerFeedEvent[] = [];
   private readonly listeners = new Set<Subscription>();
   /** Latest progress/status/error per `${source}:${correlationId}`, insertion-ordered by recency. */
@@ -52,6 +58,7 @@ export class ServerFeed {
   constructor(options: ServerFeedOptions = {}) {
     this.bufferSize = Math.max(1, options.bufferSize ?? DEFAULT_BUFFER);
     this.snapshotCap = Math.max(1, options.snapshotCap ?? DEFAULT_SNAPSHOT_CAP);
+    this.includeStacks = options.includeStacks ?? false;
     this.clock = options.now ?? (() => DateTime.now().toMillis());
   }
 
@@ -86,10 +93,10 @@ export class ServerFeed {
     return this.publish({ source, level, kind: 'log', message, data });
   }
 
-  /** Report an error, flattening an `Error` to its message (+ stack in `data`). */
+  /** Report an error, flattening an `Error` to its message (and, with `includeStacks`, its stack in `data`). */
   reportError(source: string, err: unknown, correlationId?: string): ServerFeedEvent {
     const message = err instanceof Error ? err.message : String(err);
-    const data = err instanceof Error && err.stack ? { stack: err.stack } : undefined;
+    const data = this.includeStacks && err instanceof Error && err.stack ? { stack: err.stack } : undefined;
     return this.publish({ source, correlationId, level: 'error', kind: 'error', message, data });
   }
 

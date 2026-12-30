@@ -42,7 +42,7 @@ plus `@hapi/bourne`, `inflation`, `injectkit`, `luxon`, `qs`, `rate-limiter-flex
 | ---------------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ServerKitModule<ConfigT>`   | interface      | `{ name?, setup?, start?, ready?, readyRequired?, shutdown? }`                                                                                                                                                                                                          | See the lifecycle table in the root AGENTS.md.                                                                                                                                                                                                      |
 | `ServerKitServerBuilderBase` | abstract class | `setup(config, logger, modules, parserMappings?)`, `start(port, options?)`, `whenReady()`, `close()`, `get lifecycleSignal`, `protected abstract listen(port, signal)`, `protected finalizeRegistry(registry)`, `protected crash(kind, reason)`, `protected shutdown()` | The shared lifecycle. `finalizeRegistry` runs after the module `setup` hooks and before the container is built, for adapter defaults. Sets Luxon's default zone to UTC on construction. `start` awaits the `start` hooks and rejects if one throws. |
-| `ServerKitStartOptions`      | interface      | `{ shutdownGraceMs?: number; shutdownBudgetMs?: number; gracefulCrash?: boolean }`                                                                                                                                                                                      | Grace defaults to 10 s, `0` force-closes immediately. No budget and no crash handling unless set.                                                                                                                                                   |
+| `ServerKitStartOptions`      | interface      | `{ shutdownGraceMs?: number; shutdownBudgetMs?: number; gracefulCrash?: boolean; closeOnStartFailure?: boolean }`                                                                                                                                                       | Grace defaults to 10 s, `0` force-closes immediately. No budget and no crash handling unless set.                                                                                                                                                   |
 | `ServerKitCrashKind`         | type           | `'uncaughtException' \| 'unhandledRejection' \| 'requiredReadyFailed'`                                                                                                                                                                                                  | What failed, as passed to `crash`, which logs it, sets a failing exit code, and starts one `close()`.                                                                                                                                               |
 | `DEFAULT_SHUTDOWN_GRACE_MS`  | constant       | `10_000`                                                                                                                                                                                                                                                                | —                                                                                                                                                                                                                                                   |
 
@@ -59,8 +59,8 @@ plus `@hapi/bourne`, `inflation`, `injectkit`, `luxon`, `qs`, `rate-limiter-flex
 | `ServerKitBodySource`                  | type           | `IncomingMessage \| { req: IncomingMessage }`                                                  | A Koa ctx satisfies the second shape.                                                       |
 | `BodyGateRequest`                      | interface      | `{ length: number; chunked?: boolean; type: string; is(types: string[]) }`                     | Structural input for the gate.                                                              |
 | `assertBodyExpectation`                | function       | `(request: BodyGateRequest, contentTypes: string[]) => boolean`                                | 400 unexpected body / 411 missing / 415 not allowed. `true` means "parse now".              |
-| `parseRouteBody`                       | function       | `(parser: ServerKitBodyParser, source: ServerKitBodySource) => Promise<ServerKitParserResult>` | Rethrows `HttpError`; anything else becomes 422.                                            |
-| `JsonParser` / `JsonParserOptions`     | class          | —                                                                                              | `@hapi/bourne`, strict by default, options carry the reviver.                               |
+| `parseRouteBody`                       | function       | `(parser: ServerKitBodyParser, source: ServerKitBodySource) => Promise<ServerKitParserResult>` | Rethrows `HttpError`; a read failure keeps its 400/413/415; anything else becomes 422.      |
+| `JsonParser` / `JsonParserOptions`     | class          | —                                                                                              | `@hapi/bourne`, strict by default, options can carry a `reviver`; none by default.          |
 | `TextParser` / `TextParserOptions`     | class          | —                                                                                              | —                                                                                           |
 | `FormParser` / `FormParserOptions`     | class          | —                                                                                              | Uses `qs`.                                                                                  |
 | `MultipartParser`                      | class          | —                                                                                              | Wraps `@maroonedsoftware/multipart`; lazy.                                                  |
@@ -149,7 +149,7 @@ if (assertBodyExpectation({ length, chunked, type, is: types => typeis(req, type
   `signal` call `server.close()`. Do not reimplement the hook ordering or the shutdown drain.
 - Call `renderError` for every error response. Never re-derive which details reach the client.
 - Enforce a route's body contract with `assertBodyExpectation` before `parseRouteBody`, so the
-  400/411/415/422 statuses stay identical across adapters.
+  400/411/413/415/422 statuses stay identical across adapters.
 - Pass a raw `IncomingMessage` (or an object carrying it as `req`) to `ServerKitBodyParser.parse`.
 - Keep `SseContext` structural: supply `hijack` from a framework that needs one and let the
   stream own `res` afterwards.
@@ -178,8 +178,12 @@ if (assertBodyExpectation({ length, chunked, type, is: types => typeis(req, type
   through untouched. Do not "restore parity" by reintroducing the matcher on the Fastify side.
 - **`ServerKitServerBuilderBase.shutdown` calls `process.exit()`** once the hooks finish, and it
   runs off the Node server's `close` event. Tests must spy on `process.exit`.
-- **`start()` leaves the server listening if a `start` hook throws.** The rejection is the
-  caller's signal to close it; boot failed and nothing else is unwound automatically.
+- **A `start` hook that throws closes the server.** `start()` rejects with the error, and the close
+  (drain, `shutdown` hooks, exit code 1) is already running. Catch the rejection so it can finish:
+  unhandled, it ends the process first. `closeOnStartFailure: false` leaves the server listening for
+  the caller to close.
+- **A shutdown mid-boot skips the `start` hooks not yet run** and waits up to `shutdownGraceMs` for
+  the one in flight before any `shutdown` hook runs. `start()` then resolves with a closing server.
 - **A timestamped signature is verified over the timestamp header verbatim.** The policy signs
   the exact string it received (after checking it is an unsigned integer), so the sender must
   sign the same string it sends. `signRequestBody` returns both from one call; do not format
@@ -226,7 +230,7 @@ Invariants a change must not break:
 - `renderError`'s three-way split (`HttpError` / `ServerkitError` / `Error`) is a security
   boundary shared with `@maroonedsoftware/policies`' `assert`. Changing which payload reaches
   the client is a security change.
-- The body gate's status contract (400 / 411 / 415 / 422) is what both adapters promise.
+- The body gate's status contract (400 / 411 / 413 / 415 / 422) is what both adapters promise.
 - Signature comparison must stay constant-time (`timingSafeEqual`), and the secret must never
   reach `details` or the response.
 - `signRequestBody` and `DefaultSignaturePolicy` compute the HMAC through the same

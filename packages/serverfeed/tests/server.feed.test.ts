@@ -31,7 +31,11 @@ describe('ServerFeed.publish', () => {
     expect(bus.progress('render', 'x', { phase: 'writing', index: 3, total: 3, status: 'failed' }).level).toBe('error');
     const err = bus.reportError('llm', new Error('boom'), 'call-1');
     expect(err).toMatchObject({ level: 'error', kind: 'error', message: 'boom', correlationId: 'call-1' });
-    expect(err.data?.stack).toContain('boom');
+  });
+
+  it('leaves the stack out of a reported error unless includeStacks is set', () => {
+    expect(new ServerFeed().reportError('llm', new Error('boom')).data).toBeUndefined();
+    expect(new ServerFeed({ includeStacks: true }).reportError('llm', new Error('boom')).data?.stack).toContain('boom');
   });
 });
 

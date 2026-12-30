@@ -16,7 +16,7 @@ an adapter for another framework, or a library that must work under either adapt
   and `ServerKitServerBuilderBase`, the abstract server builder that runs it with signal handling
   and bounded graceful shutdown. An adapter implements only `listen`.
 - **Body parsing**: `ServerKitBodyParser` dispatching by `Content-Type` to injectable parsers for
-  JSON (prototype-pollution safe, bigint reviver), URL-encoded forms, text, multipart, and binary,
+  JSON (prototype-pollution safe), URL-encoded forms, text, multipart, and binary,
   with `defaultParserMappings` and the per-route status contract in `assertBodyExpectation` /
   `parseRouteBody`.
 - **Error rendering**: `renderError` and `notFoundBody`, the single place that decides which error
@@ -72,6 +72,8 @@ const builder = new MyServerBuilder();
 await builder.setup(config, logger, modules); // Logger, AppConfig, parsers, module setup hooks
 await builder.start(3000); // listen, start hooks, then the ready phase in the background
 ```
+
+A `start` hook that throws rejects `start()` and closes the server: it stops listening, runs the `shutdown` hooks, and exits with code 1. Catch the rejection so the close can finish, or pass `closeOnStartFailure: false` to leave the server listening and close it yourself. A shutdown that begins mid-boot skips the `start` hooks not yet run and waits for the one in flight.
 
 ### Rendering an error in a custom adapter
 

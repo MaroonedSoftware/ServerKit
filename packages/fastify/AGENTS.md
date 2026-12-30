@@ -66,12 +66,12 @@ plus `fastify-plugin`, `injectkit`, and `type-is`.
 
 ### Route guards
 
-| Export                    | Kind      | Shape                                                                                                        | Notes                                                                                                                                                 |
-| ------------------------- | --------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `requirePolicy`           | function  | `(options?: RequirePolicyOptions) => preHandlerAsyncHookHandler`                                             | 401 on an invalid session; then asserts a policy (403 on deny). Default `MFA_SATISFIED_POLICY`; `false` skips the policy. Also usable in `onRequest`. |
-| `RequirePolicyOptions`    | interface | `{ policy?: string \| false }`                                                                               | —                                                                                                                                                     |
-| `requireSignature`        | function  | `<TOptions = SignatureOptions>(optionsKey, options?: RequireSignatureOptions) => preHandlerAsyncHookHandler` | Reads `SignatureOptions` from `AppConfig` by key; asserts with 401. Needs `request.rawBody`, so the route's `config.body` must allow the payload.     |
-| `RequireSignatureOptions` | type      | `{ policy?: string }`                                                                                        | Default `REQUIRE_SIGNATURE_POLICY`.                                                                                                                   |
+| Export                    | Kind      | Shape                                                                                                        | Notes                                                                                                                                             |
+| ------------------------- | --------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `requirePolicy`           | function  | `(options?: RequirePolicyOptions) => onRequestAsyncHookHandler`                                              | 401 on an invalid session; then asserts a policy (403 on deny). Default `MFA_SATISFIED_POLICY`; `false` skips the policy. Goes in `onRequest`.    |
+| `RequirePolicyOptions`    | interface | `{ policy?: string \| false }`                                                                               | —                                                                                                                                                 |
+| `requireSignature`        | function  | `<TOptions = SignatureOptions>(optionsKey, options?: RequireSignatureOptions) => preHandlerAsyncHookHandler` | Reads `SignatureOptions` from `AppConfig` by key; asserts with 401. Needs `request.rawBody`, so the route's `config.body` must allow the payload. |
+| `RequireSignatureOptions` | type      | `{ policy?: string }`                                                                                        | Default `REQUIRE_SIGNATURE_POLICY`.                                                                                                               |
 
 ### SSE
 
@@ -83,13 +83,13 @@ The stream and frame types (`SseStream`, `SseStreamOptions`, `SseFrame`, `frameE
 
 ### `./serverfeed`
 
-| Export                      | Kind      | Shape                                                              | Notes                                                                                |
-| --------------------------- | --------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
-| `serverFeedRoutes`          | function  | `(options?: ServerFeedRoutesOptions) => FastifyPluginAsync`        | Mounts `GET /server/feed` (configurable), guarded by `requirePolicy` in `onRequest`. |
-| `ServerFeedRoutesOptions`   | interface | `extends SseStreamOptions` with `{ path?, policy?, resolveFeed? }` | `resolveFeed` defaults to `request.container.get(ServerFeed)`.                       |
-| `handleServerFeed`          | function  | re-export                                                          | From `@maroonedsoftware/servercore/serverfeed`.                                      |
-| `ServerFeedContext`         | interface | re-export                                                          | From `@maroonedsoftware/servercore/serverfeed`.                                      |
-| `serverFeedFilterFromQuery` | function  | re-export                                                          | From `@maroonedsoftware/servercore/serverfeed`.                                      |
+| Export                      | Kind      | Shape                                                              | Notes                                                                                                                                    |
+| --------------------------- | --------- | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `serverFeedRoutes`          | function  | `(options: ServerFeedRoutesOptions) => FastifyPluginAsync`         | Mounts `GET /server/feed` (configurable), guarded by `requirePolicy` in `onRequest`. `policy` is required: name one only operators pass. |
+| `ServerFeedRoutesOptions`   | interface | `extends SseStreamOptions` with `{ path?, policy?, resolveFeed? }` | `resolveFeed` defaults to `request.container.get(ServerFeed)`.                                                                           |
+| `handleServerFeed`          | function  | re-export                                                          | From `@maroonedsoftware/servercore/serverfeed`.                                                                                          |
+| `ServerFeedContext`         | interface | re-export                                                          | From `@maroonedsoftware/servercore/serverfeed`.                                                                                          |
+| `serverFeedFilterFromQuery` | function  | re-export                                                          | From `@maroonedsoftware/servercore/serverfeed`.                                                                                          |
 
 ### `./zod`
 
@@ -128,7 +128,7 @@ import { ServerKitServerBuilder, requirePolicy } from '@maroonedsoftware/fastify
 import type { FastifyPluginAsync } from 'fastify';
 
 const invoiceRoutes: FastifyPluginAsync = async app => {
-  app.post('/invoices', { config: { body: ['application/json'] }, preHandler: [requirePolicy()] }, async request => {
+  app.post('/invoices', { config: { body: ['application/json'] }, onRequest: [requirePolicy()] }, async request => {
     const body = await parseAndValidate(request.body, CreateInvoice);
     return request.container.get(InvoiceService).create(body);
   });
@@ -174,8 +174,10 @@ follow the snippets here rather than translating the Koa skills, which describe 
 - Write routes as Fastify plugins (`async app => { app.get(...) }`) and pass them to
   `setupRoutes`, mounting under a prefix with `{ plugin, prefix }`. Use `builder.app` only for
   third-party Fastify plugins.
-- Put guards in a route's `preHandler` array, in order. Use `onRequest` instead when the request
-  must be rejected before its body is read.
+- Put `requirePolicy` in a route's `onRequest` array, so a refused caller is answered before the body
+  is read. Put `requireSignature`, and any guard of yours that reads `request.body` or
+  `request.rawBody`, in `preHandler`. `bodyParserPlugin` logs a warning at startup for a route that
+  accepts a body and has `requirePolicy` in a later phase.
 - Always pass `signal: builder.lifecycleSignal` to `openSseReply` and `serverFeedRoutes`, and
   register cleanup with `stream.onClose(...)` for every timer and subscription an SSE handler
   creates. Never `send` on a reply after `openSseReply`.
@@ -189,8 +191,9 @@ follow the snippets here rather than translating the Koa skills, which describe 
 ## Gotchas
 
 - **Fastify runs the request pipeline in fixed phases**: `onRequest` → parsing → `preValidation`
-  → `preHandler` → handler. ServerKit's server plugins install `onRequest` hooks and its route
-  guards are `preHandler` hooks, so a guard can never run before a server plugin. A hook
+  → `preHandler` → handler. ServerKit's server plugins install `onRequest` hooks on the server, and
+  Fastify runs those before a route's own `onRequest` hooks, so a guard never runs before a server
+  plugin. A hook
   registered on `builder.app` after `setupPlugins` still runs after the context hook.
 - **A route without `config.body` rejects every body with 400**, including a route added directly
   on `builder.app`. Declaring a `schema.body` without it fails the request with a 500 naming the
@@ -224,18 +227,19 @@ follow the snippets here rather than translating the Koa skills, which describe 
   validation at `setup`. Inject it only into scoped or transient services.
 - **The scoped container is disposed on `reply.raw` `close`, not `onResponse`.** Resolving from
   `request.container` after the response has closed throws. Resolve before responding.
-- **Behind a proxy, set `fastify: { trustProxy: true }`.** `request.ipAddress` and the rate
+- **Behind a proxy, set `fastify: { trustProxy: 1 }`** (the number of proxies). `request.ipAddress` and the rate
   limiter's bucket key are both Fastify's `request.ip`, which is the socket address unless
   `trustProxy` is set. Behind a load balancer that means every client shares one bucket. It is off
   by default on purpose: trusting `X-Forwarded-For` when nothing strips it lets any caller spoof
   its address and evade rate limiting, so enable it only when a proxy you control sets the header.
+  `true` believes the first address in it, so it is safe only when that proxy replaces the header.
 - **`corsPlugin` passes `origin` to `@fastify/cors` unchanged**, so its semantics apply: a fixed
   string is sent verbatim on every response, while an array or RegExp reflects the caller's origin
   only when it matches. With no `origin` the header is a literal `*`.
 - **`host` defaults to `'::'`**, not Fastify's `localhost`. On a host without IPv6 pass
   `{ host: '0.0.0.0' }`.
-- **`start()` resolves after the `start` hooks** and rejects if one throws, leaving the server
-  listening for the caller to close.
+- **`start()` resolves after the `start` hooks** and rejects if one throws, closing the server
+  and exiting with code 1. `closeOnStartFailure: false` leaves it listening.
 - **The default stack resolves `AuthenticationSchemeHandler` on every non-anonymous request.**
   A server built with `setupPlugins()` and no scheme handler registered answers 500. Register
   one, or list the route under `anonymousPaths`.
@@ -258,6 +262,9 @@ follow the snippets here rather than translating the Koa skills, which describe 
 - **An SSE stream flushes its headers on the first write, not when it opens.** A client sees no
   response until an event, a comment, or the heartbeat is written; `serverFeedRoutes` with no
   backlog and `heartbeatMs: 0` is silent until the first live event.
+- **An SSE stream sends the headers already set on the reply**, `corsPlugin`'s included, with its own
+  on top. A bare `reply.hijack()` does not: Fastify writes them only when it sends the response, so
+  copy `reply.getHeaders()` to `reply.raw` first when you take a reply over yourself.
 - **An SSE stream never ends on its own.** Without `options.signal`, every connected client holds
   `server.close()` open until the grace period force-closes it.
 - **The zod validator is synchronous**, as Fastify requires. A schema with async refinements or
@@ -281,6 +288,8 @@ src/
   hooks/                       require.policy, require.signature (route guards)
   sse/sse.reply.ts             openSseReply
   serverfeed.ts                Subpath entry for ./serverfeed
+  sse/hijack.reply.ts               takes a reply over without losing its headers (internal)
+  hooks/policy.guards.ts            the guards requirePolicy returned, for bodyParserPlugin's warning (internal)
   serverfeed/server.feed.routes.ts  serverFeedRoutes
   zod.ts                       Subpath entry for ./zod
   zod/                         zod.plugin, zod.validator.compiler, zod.serializer.compiler,

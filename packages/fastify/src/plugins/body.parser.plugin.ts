@@ -2,6 +2,7 @@ import type { FastifyRequest } from 'fastify';
 import typeis from 'type-is';
 import { httpError, ServerkitError } from '@maroonedsoftware/errors';
 import { assertBodyExpectation, parseRouteBody, ServerKitBodyParser } from '@maroonedsoftware/servercore';
+import { policyGuards } from '../hooks/policy.guards.js';
 import { serverKitPlugin, type ServerKitPlugin } from '../serverkit.plugin.js';
 import { requestBodyLength, requestIsChunked, requestMediaType } from '../request/request.accessors.js';
 
@@ -26,10 +27,14 @@ const BODYLESS_METHODS = new Set(['GET', 'HEAD', 'TRACE']);
  * A route with no `body` entry accepts no body at all, so an unexpected one is a 400. The status
  * contract is `assertBodyExpectation` from `@maroonedsoftware/servercore`, shared with the Koa
  * adapter: 400 for an unexpected body, 411 for a missing required one, 415 for a disallowed
- * `Content-Type`, and 422 for a body the parser could not read.
+ * `Content-Type` or `Content-Encoding`, 413 for a body past its parser's `limit`, and 422 for one the
+ * parser could not make sense of.
  *
  * `GET`, `HEAD`, and `TRACE` are exempt from the 411: Fastify never parses a body for them, so a
  * body allow-list on such a route cannot be satisfied. A body sent to one is still a 400.
+ *
+ * A route that accepts a body and has {@link requirePolicy} in `preValidation` or `preHandler` is
+ * logged as a warning when it is registered: the guard would run only once the body had been read.
  *
  * Register it after {@link serverKitContextPlugin}, whose `request.container` it resolves the
  * parser from.
@@ -42,6 +47,13 @@ export const bodyParserPlugin = (): ServerKitPlugin => {
     // Fastify's own JSON and text parsers would consume the stream before ServerKit's dispatcher
     // saw it, and an unmatched type would 415 with Fastify's body rather than ServerKit's.
     app.removeAllContentTypeParsers();
+
+    app.addHook('onRoute', route => {
+      if ((route.config?.body?.length ?? 0) === 0) return;
+      const late = (['preValidation', 'preHandler'] as const).find(phase => [route[phase] ?? []].flat().some(hook => policyGuards.has(hook)));
+      if (late === undefined) return;
+      app.log.warn(`Route ${route.method} ${route.url} has requirePolicy in ${late}, after its body is read; put it in onRequest`);
+    });
 
     // Fastify only runs a content-type parser for methods that may carry a body, so the gate is a
     // preParsing hook: it runs for every method, which is what rejects a GET with a body.

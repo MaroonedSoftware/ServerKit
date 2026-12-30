@@ -1,5 +1,5 @@
 import { Injectable } from 'injectkit';
-import { unauthorizedError } from '@maroonedsoftware/errors';
+import { ServerkitError, unauthorizedError } from '@maroonedsoftware/errors';
 import { DateTime, Duration } from 'luxon';
 import { deepmergeCustom } from 'deepmerge-ts';
 import { normaliseSessionDevice } from './helpers.js';
@@ -8,6 +8,7 @@ import type { AuditSessionData, SessionValidationFailureReason } from './audit/s
 import { AuthenticationSession, AuthenticationSessionFactor, AuthenticationToken, SessionDevice, SessionRevocationReason } from './types.js';
 import { CacheProvider } from '@maroonedsoftware/cache';
 import { JwtProvider } from './providers/jwt.provider.js';
+import { getOAuthSessionClaim } from './oauth/oauth.session.claim.js';
 
 /**
  * Minimum TTL applied to a consumed-jti sentinel to absorb small clock skew
@@ -97,6 +98,28 @@ export type CreateOrUpdateSessionOptions = {
 };
 
 /**
+ * Per-call options for {@link AuthenticationSessionService.revokeAllForSubject}.
+ */
+export type RevokeAllForSubjectOptions = {
+  /**
+   * The one session to leave alive, normally the one making the request. Ignored
+   * when it is not a live session of the subject.
+   */
+  exceptSessionToken?: string;
+};
+
+/**
+ * What an access token carries besides its `sessionToken` and the registered claims.
+ *
+ * - `'session'`: the session's `factors` and all of its `claims`.
+ * - `'reference'`: nothing.
+ * - a list: the named `claims` only, without `factors`.
+ *
+ * An access token is signed, not encrypted, so whoever holds it can read all of this.
+ */
+export type AccessTokenContent = 'session' | 'reference' | readonly string[];
+
+/**
  * Configuration options for {@link AuthenticationSessionService}.
  */
 @Injectable()
@@ -104,7 +127,10 @@ export class AuthenticationSessionServiceOptions {
   constructor(
     /** The `iss` claim value to embed in issued JWTs (e.g. `"https://auth.example.com"`). */
     public readonly issuer: string,
-    /** The `aud` claim value(s) to embed in issued JWTs. */
+    /**
+     * The `aud` claim value(s) to embed in issued JWTs, and the ones a validation accepts by
+     * default. An empty list or a blank value throws.
+     */
     public readonly audience: string | string[],
     /**
      * Default session lifetime when no per-call expiration is provided, and the
@@ -112,9 +138,10 @@ export class AuthenticationSessionServiceOptions {
      */
     public readonly expiresIn: Duration,
     /**
-     * Lifetime of session-level refresh tokens. Defaults to 30 days when
-     * unspecified. Refresh tokens are JWTs and the family-tracking cache
-     * entries inherit this TTL, refreshed on every rotation.
+     * Longest a refresh token lives. Defaults to 30 days when unspecified. A
+     * refresh token never outlives its session, so one longer than
+     * {@link expiresIn} only matters for sessions created with a longer
+     * expiration of their own. The family-tracking cache entries use this TTL.
      */
     public readonly refreshExpiresIn: Duration = Duration.fromObject({ days: 30 }),
     /**
@@ -136,7 +163,19 @@ export class AuthenticationSessionServiceOptions {
      * still invalidates every access token at once, whatever its `exp`.
      */
     public readonly accessTokenExpiresIn?: Duration,
-  ) {}
+    /**
+     * What access tokens carry, for every session. Unset, an ordinary session's token carries its
+     * `factors` and `claims`, and the token of a session held by someone else (one with its own
+     * `audience`, or an OAuth grant's) carries neither. This service never reads them back from a
+     * token: `lookupSessionFromJwt` returns the session.
+     */
+    public readonly accessTokenContent?: AccessTokenContent,
+  ) {
+    // `undefined` reaches here only from untyped callers, and keeps its old meaning.
+    if (audience !== undefined && (audience.length === 0 || (Array.isArray(audience) && audience.some(value => !value)))) {
+      throw new ServerkitError('AuthenticationSessionServiceOptions: audience must name at least one audience, and none may be blank');
+    }
+  }
 }
 
 /**
@@ -190,14 +229,15 @@ export class AuthenticationSessionService {
    *
    * With neither an `expectedAudience` nor a configured service audience there is
    * nothing to compare against and the check is skipped, which is how a service
-   * built without an audience has always behaved.
+   * built without an audience has always behaved. An empty list is not that: it
+   * accepts no audience, so it refuses every token.
    */
   private async assertAudience(
     payload: { aud?: string | string[]; sub?: string; sessionToken?: string },
     expectedAudience: string | string[] | undefined,
   ) {
     const expected = expectedAudience ?? this.options.audience;
-    if (expected === undefined || (Array.isArray(expected) && expected.length === 0)) return;
+    if (expected === undefined) return;
     if (audienceMatches(payload.aud, expected)) return;
 
     await this.auditValidationFailed('audience_mismatch', payload.sessionToken, payload.sub);
@@ -429,6 +469,16 @@ export class AuthenticationSessionService {
         message: `session ${session.sessionToken} has no familyId; cannot mint refresh token`,
       });
     }
+    // Whole seconds on both sides: `exp` has no finer resolution, and a session
+    // is stored without its milliseconds.
+    const sessionSeconds = session.expiresAt.toUnixInteger() - DateTime.utc().toUnixInteger();
+    if (sessionSeconds <= 0) {
+      throw unauthorizedError('Bearer error="invalid_token"').withInternalDetails({
+        message: `session ${session.sessionToken} expired at ${session.expiresAt.toISO()}`,
+      });
+    }
+    const expiresIn = Duration.fromObject({ seconds: Math.min(Math.floor(this.options.refreshExpiresIn.as('seconds')), sessionSeconds) });
+
     const jti = crypto.randomUUID();
     const payload: RefreshTokenPayload = {
       kind: 'refresh',
@@ -436,13 +486,7 @@ export class AuthenticationSessionService {
       familyId: session.familyId,
       sessionToken: session.sessionToken,
     };
-    const { token } = this.jwtProvider.create(
-      payload,
-      session.subject,
-      this.options.issuer,
-      session.audience ?? this.options.audience,
-      this.options.refreshExpiresIn,
-    );
+    const { token } = this.jwtProvider.create(payload, session.subject, this.options.issuer, session.audience ?? this.options.audience, expiresIn);
     return { token, jti, familyId: session.familyId };
   }
 
@@ -511,7 +555,8 @@ export class AuthenticationSessionService {
    * The session keeps the absolute `expiresAt` it was created with, so
    * re-verifying a factor (a step-up) cannot extend a session: called 29 days
    * into a 30-day session, it still ends a day later. Pass `expiration` to
-   * move `expiresAt` to `now + expiration` deliberately.
+   * move `expiresAt` to `now + expiration` deliberately. Refresh tokens already
+   * issued keep the old session's expiry; issue new ones to use the added time.
    *
    * Claims are deep-merged into the existing session claims (arrays are de-duplicated).
    * For factors, an existing entry with the same `methodId` has its `authenticatedAt`
@@ -777,15 +822,21 @@ export class AuthenticationSessionService {
    *
    * @param subject - The subject identifier whose sessions should be revoked.
    * @param reason  - The reason surfaced to `onSessionRevoked`. Defaults to `'logout'`.
+   * @param options - `exceptSessionToken` keeps one session alive ("sign out everywhere else").
+   *   A rotation of the kept session that overlaps this call still fails with a 401.
    * @returns The number of sessions that were revoked.
    */
-  async revokeAllForSubject(subject: string, reason: SessionRevocationReason = 'logout'): Promise<number> {
+  async revokeAllForSubject(subject: string, reason: SessionRevocationReason = 'logout', options: RevokeAllForSubjectOptions = {}): Promise<number> {
     // Before the index is read, so a rotation in flight either is listed or sees it.
-    await this.cache.set(this.getSubjectRevokedKey(subject), crypto.randomUUID(), SUBJECT_REVOKED_TTL);
+    const marker = crypto.randomUUID();
+    await this.cache.set(this.getSubjectRevokedKey(subject), marker, SUBJECT_REVOKED_TTL);
+
+    const kept = options.exceptSessionToken === undefined ? undefined : await this.keepThroughRevocation(subject, options.exceptSessionToken, marker);
 
     const tokens = await this.getSubjectSessions(subject);
     let revoked = 0;
     for (const token of tokens) {
+      if (token === kept) continue;
       const session = await this.getSession(token);
       if (!session) {
         await this.removeSubjectSession(subject, token);
@@ -806,6 +857,22 @@ export class AuthenticationSessionService {
     });
 
     return revoked;
+  }
+
+  /**
+   * Stamp the session a revocation leaves alive with that revocation's marker, as if it had been
+   * created after it. Without the stamp its next rotation would take it for a revoked one.
+   *
+   * @returns The token to skip, or `undefined` when it is not a live session of `subject`.
+   */
+  private async keepThroughRevocation(subject: string, sessionToken: string, marker: string): Promise<string | undefined> {
+    const session = await this.getSession(sessionToken);
+    if (!session || session.subject !== subject) return undefined;
+    const remaining = session.expiresAt.diff(DateTime.utc());
+    if (remaining.toMillis() <= 0) return undefined;
+    session.revocationMarker = marker;
+    await this.cache.update(this.getSessionKey(sessionToken), this.serializeSession(session), remaining);
+    return sessionToken;
   }
 
   /**
@@ -842,13 +909,16 @@ export class AuthenticationSessionService {
   /**
    * Issue a signed access token plus a single-use refresh token for an existing session.
    *
-   * The access token embeds the session's `factors`, `sessionToken`, and `claims`
-   * (as a single nested object — *not* spread to the top level) so the server can
-   * look up the full session on subsequent requests without claim names colliding
-   * with reserved JWT fields. The refresh token carries `kind`, `jti`, `familyId`,
+   * The access token carries the `sessionToken` the server looks the session up by, and
+   * what {@link AuthenticationSessionServiceOptions.accessTokenContent} allows of its
+   * `factors` and `claims`. Claims are a single nested object, *not* spread to the top
+   * level, so their names cannot collide with reserved JWT fields. By default the token of
+   * a session with its own `audience`, or of an OAuth grant, carries the `sessionToken`
+   * alone, because its holder is another party. The refresh token carries `kind`, `jti`, `familyId`,
    * and `sessionToken` claims; its `jti` is single-use, and presenting it twice
    * revokes the session and every session rotated from it (see
-   * {@link AuthenticationSessionService.refreshSession}).
+   * {@link AuthenticationSessionService.refreshSession}). It expires with the
+   * session at the latest.
    *
    * @param sessionToken         - The opaque session token to generate tokens for.
    * @param accessTokenExpiresIn - Lifetime of this one access token, overriding
@@ -857,7 +927,7 @@ export class AuthenticationSessionService {
    *   a time-boxed pass, so its token can last as long as the pass does. Tokens
    *   a later `refreshSession` issues go back to the configured lifetime.
    * @returns An {@link AuthenticationToken} containing the access and refresh tokens.
-   * @throws 401 when no session exists for the given token.
+   * @throws 401 when no session exists for the given token, or it has expired.
    */
   async issueTokenForSession(sessionToken: string, accessTokenExpiresIn?: Duration): Promise<AuthenticationToken> {
     const session = await this.getSession(sessionToken);
@@ -1261,15 +1331,22 @@ export class AuthenticationSessionService {
     return undefined;
   }
 
+  /** The session data an access token carries; see {@link AuthenticationSessionServiceOptions.accessTokenContent}. */
+  private accessTokenPayload(session: AuthenticationSession): object {
+    const { claims, factors, sessionToken } = session;
+    const heldByAnotherParty = session.audience !== undefined || getOAuthSessionClaim(session) !== undefined;
+    const content = this.options.accessTokenContent ?? (heldByAnotherParty ? 'reference' : 'session');
+
+    if (content === 'session') return { sessionToken, factors, claims };
+    if (content === 'reference') return { sessionToken };
+    return { sessionToken, claims: Object.fromEntries(Object.entries(claims).filter(([name]) => content.includes(name))) };
+  }
+
   private async issueTokensForLoadedSession(session: AuthenticationSession, accessTokenExpiresIn?: Duration): Promise<AuthenticationToken> {
-    const { claims, subject, factors, sessionToken } = session;
+    const { subject } = session;
 
     const { token, decoded } = this.jwtProvider.create(
-      {
-        sessionToken,
-        factors,
-        claims,
-      },
+      this.accessTokenPayload(session),
       subject,
       this.options.issuer,
       session.audience ?? this.options.audience,

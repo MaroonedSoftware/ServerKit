@@ -42,6 +42,17 @@ describe('serverKitDefaultMiddleware', () => {
     expect(mockContainer.get).toHaveBeenCalledWith(RateLimiter);
   });
 
+  it('forwards rate limiter options to the rate limiter', async () => {
+    const consume = vi.fn().mockResolvedValue(undefined);
+    mockContainer.hasRegistration.mockImplementation((id: unknown) => id === RateLimiter);
+    mockContainer.get.mockReturnValue({ consume });
+    const stack = serverKitDefaultMiddleware(mockContainer as unknown as Container, { rateLimiter: { key: () => 'tenant-1' } });
+
+    await stack[2]!({ ip: '10.0.0.1' } as unknown as ServerKitContext, vi.fn());
+
+    expect(consume.mock.calls[0]![0]).toBe('tenant-1');
+  });
+
   it('forwards authentication options to the authentication middleware', async () => {
     // Assert via behavior: run the stack's authentication middleware (last entry) against a
     // whitelisted path and confirm the scheme handler is never resolved.

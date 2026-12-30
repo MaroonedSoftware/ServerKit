@@ -623,7 +623,7 @@ describe('AuthenticationSessionService', () => {
     });
 
     it('calls jwtProvider.create with the session data', async () => {
-      const session = makeStoredSession();
+      const session = makeLiveStoredSession();
       cache.get = vi.fn().mockResolvedValue(JSON.stringify(session));
       jwtProvider.create = vi.fn().mockReturnValue({ token: 'jwt', decoded: { exp: 3600 } });
 
@@ -643,7 +643,7 @@ describe('AuthenticationSessionService', () => {
     });
 
     it('returns a Bearer token response with expiresIn as seconds-until-expiry, not the absolute exp timestamp', async () => {
-      const session = makeStoredSession();
+      const session = makeLiveStoredSession();
       cache.get = vi.fn().mockResolvedValue(JSON.stringify(session));
       // exp is an absolute unix timestamp one hour in the future.
       const exp = Math.floor(DateTime.now().toSeconds()) + 3600;
@@ -659,7 +659,7 @@ describe('AuthenticationSessionService', () => {
     });
 
     it('floors expiresIn at 0 when the token has already expired', async () => {
-      const session = makeStoredSession();
+      const session = makeLiveStoredSession();
       cache.get = vi.fn().mockResolvedValue(JSON.stringify(session));
       const exp = Math.floor(DateTime.now().toSeconds()) - 3600;
       jwtProvider.create = vi.fn().mockReturnValue({ token: 'my-jwt', decoded: { exp } });
@@ -670,7 +670,7 @@ describe('AuthenticationSessionService', () => {
     });
 
     it('returns expiresIn=0 when the decoded JWT is missing an exp claim', async () => {
-      const session = makeStoredSession();
+      const session = makeLiveStoredSession();
       cache.get = vi.fn().mockResolvedValue(JSON.stringify(session));
       jwtProvider.create = vi.fn().mockReturnValue({ token: 'my-jwt', decoded: {} });
 
@@ -680,7 +680,7 @@ describe('AuthenticationSessionService', () => {
     });
 
     it('includes scope from the decoded JWT when present', async () => {
-      const session = makeStoredSession();
+      const session = makeLiveStoredSession();
       cache.get = vi.fn().mockResolvedValue(JSON.stringify(session));
       jwtProvider.create = vi.fn().mockReturnValue({ token: 'my-jwt', decoded: { exp: 3600, scope: ['read', 'write'] } });
 
@@ -690,7 +690,7 @@ describe('AuthenticationSessionService', () => {
     });
 
     it('returns empty scope when decoded JWT has no scope', async () => {
-      const session = makeStoredSession();
+      const session = makeLiveStoredSession();
       cache.get = vi.fn().mockResolvedValue(JSON.stringify(session));
       jwtProvider.create = vi.fn().mockReturnValue({ token: 'my-jwt', decoded: { exp: 3600 } });
 

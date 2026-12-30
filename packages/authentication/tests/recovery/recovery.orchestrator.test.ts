@@ -388,7 +388,7 @@ describe('RecoveryOrchestrator', () => {
       });
 
       expect(result.action.kind).toBe('resetPassword');
-      expect(setup.passwordFactor.changePassword).toHaveBeenCalledWith(actor.actorId, 'new-secure-password');
+      expect(setup.passwordFactor.changePassword).toHaveBeenCalledWith(actor.actorId, 'new-secure-password', { revokeSessions: false });
       expect(setup.passwordFactor.clearRateLimit).toHaveBeenCalledWith(actor.actorId);
     });
 
@@ -441,6 +441,8 @@ describe('RecoveryOrchestrator', () => {
       await expect(
         setup.orchestrator.completeRecovery(verified.recoverySessionToken, { kind: 'resetPassword', newPassword: 'new-secure-password' }),
       ).resolves.toMatchObject({ action: { kind: 'resetPassword' } });
+      // Nothing here can revoke, so the password service is left to do it with its own session service.
+      expect(setup.passwordFactor.changePassword).toHaveBeenCalledWith(actor.actorId, 'new-secure-password', { revokeSessions: true });
     });
 
     it('unlockAccount calls clearRateLimit and onUnlock hook', async () => {
@@ -602,7 +604,7 @@ describe('RecoveryOrchestrator', () => {
         newPassword: 'fresh-password',
       });
       expect(completed.action.kind).toBe('resetPassword');
-      expect(passwordFactor.changePassword).toHaveBeenCalledWith(actor.actorId, 'fresh-password');
+      expect(passwordFactor.changePassword).toHaveBeenCalledWith(actor.actorId, 'fresh-password', { revokeSessions: false });
     });
   });
 });

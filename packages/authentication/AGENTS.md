@@ -61,7 +61,7 @@ by area; type aliases for provider-specific payload shapes are grouped rather th
 | `AuthenticationFactorKind`     | type      | `'knowledge' \| 'possession' \| 'biometric'`                                                                     | Classic MFA taxonomy.                                                                                           |
 | `AuthenticationFactorMethod`   | type      | `'phone' \| 'password' \| 'authenticator' \| 'email' \| 'fido' \| 'oidc' \| 'apikey'`                            | **Note: no `'oauth2'`.** See Gotchas. `'apikey'` is a machine credential, not an enrolled factor.               |
 | `invalidAuthenticationSession` | constant  | Sentinel with empty strings and `DateTime.invalid('invalid')` fields                                             | Compare by **identity**; that is what `requirePolicy` does.                                                     |
-| `SessionRevocationReason`      | type      | `'logout' \| 'rotate' \| 'theft' \| 'expiry'`                                                                    | —                                                                                                               |
+| `SessionRevocationReason`      | type      | `'logout' \| 'rotate' \| 'theft' \| 'expiry' \| 'recovery' \| 'credential_change'`                               | —                                                                                                               |
 | `AuthenticationToken`          | type      | `{ accessToken, tokenType, expiresIn, … }`                                                                       | OAuth 2.0-shaped response.                                                                                      |
 
 ### Scheme dispatch
@@ -83,19 +83,19 @@ by area; type aliases for provider-specific payload shapes are grouped rather th
 
 ### Sessions
 
-| Export                                                         | Kind   | Shape                                                                                                                                                               | Notes                                                                                                                                                                                                                                                                                   |
-| -------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `AuthenticationSessionServiceOptions`                          | class  | `(issuer, audience, expiresIn: Duration, refreshExpiresIn = 30 days, refreshReuseGrace?: Duration, accessTokenExpiresIn?: Duration)`                                | A class so it is an InjectKit token. `refreshReuseGrace` is unset by default (every reuse revokes). `accessTokenExpiresIn` sets the access JWT's lifetime apart from the session's; unset, it is `expiresIn`.                                                                           |
-| `AuthenticationSessionService`                                 | class  | `@Injectable()`                                                                                                                                                     | Backed by a `CacheProvider`.                                                                                                                                                                                                                                                            |
-| `#createSession` / `#updateSession` / `#createOrUpdateSession` | method | `createSession(subject, claims, factors, expiration?, device?, audience?)`; `createOrUpdateSession(token, subject, claims, factor, expiration?, device?, options?)` | `audience` binds every token from the session to one resource. `createOrUpdateSession` updates in place unless `options.rotate`.                                                                                                                                                        |
-| `#getSession` / `#getSessionsForSubject`                       | method | —                                                                                                                                                                   | Read paths; `#revokeAllForSubject` does the revoking.                                                                                                                                                                                                                                   |
-| `#revokeAllForSubject`                                         | method | `(subject: string, reason?: SessionRevocationReason) => Promise<number>`                                                                                            | Revokes every session for a subject; returns the count. Reads the per-subject index (Gotchas).                                                                                                                                                                                          |
-| `#lookupSessionFromJwt`                                        | method | `(jwt, ignoreJwtExpiration?, expectedAudience?)`                                                                                                                    | `aud` must match `expectedAudience`, else the configured audience. Refuses refresh tokens.                                                                                                                                                                                              |
-| `#deleteSession`                                               | method | `(sessionToken, reason: SessionRevocationReason = 'logout')`                                                                                                        | —                                                                                                                                                                                                                                                                                       |
-| `#issueTokenForSession`                                        | method | `(sessionToken, accessTokenExpiresIn?: Duration) => Promise<AuthenticationToken>`                                                                                   | The lifetime overrides the access token's for this one call, for a holder that never refreshes.                                                                                                                                                                                         |
-| `#rotateSession`                                               | method | `(sessionToken, claimOverrides?, expiration?, device?, factor?)`                                                                                                    | For privilege changes. Carries `familyId` forward and links the new session as the old one's successor; concurrent rotations of one session succeed once. Keeps the old session's `expiresAt` unless `expiration` is passed. `factor` is recorded on the new session in the same write. |
-| `#refreshSession`                                              | method | `(refreshToken, expectedAudience?, guard?) => Promise<AuthenticationToken>`                                                                                         | Rotation with replay detection. `guard` runs after the `jti` is claimed. Inside `refreshReuseGrace` a reuse gets the first exchange's pair back.                                                                                                                                        |
-| `#revokeByRefreshToken`                                        | method | `(refreshToken, expectedAudience?) => Promise<{ subject; sessionToken; count } \| undefined>`                                                                       | Logout without a live access token. Verifies like `refreshSession` without claiming the `jti`, revokes the family with reason `'logout'`, only for the token's `sub`. Never throws; `undefined` when nothing was revoked.                                                               |
+| Export                                                         | Kind   | Shape                                                                                                                                                                         | Notes                                                                                                                                                                                                                                                                                   |
+| -------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AuthenticationSessionServiceOptions`                          | class  | `(issuer, audience, expiresIn: Duration, refreshExpiresIn = 30 days, refreshReuseGrace?: Duration, accessTokenExpiresIn?: Duration, accessTokenContent?: AccessTokenContent)` | A class so it is an InjectKit token. `refreshReuseGrace` is unset by default (every reuse revokes). `accessTokenExpiresIn` sets the access JWT's lifetime apart from the session's; unset, it is `expiresIn`.                                                                           |
+| `AuthenticationSessionService`                                 | class  | `@Injectable()`                                                                                                                                                               | Backed by a `CacheProvider`.                                                                                                                                                                                                                                                            |
+| `#createSession` / `#updateSession` / `#createOrUpdateSession` | method | `createSession(subject, claims, factors, expiration?, device?, audience?)`; `createOrUpdateSession(token, subject, claims, factor, expiration?, device?, options?)`           | `audience` binds every token from the session to one resource. `createOrUpdateSession` updates in place unless `options.rotate`.                                                                                                                                                        |
+| `#getSession` / `#getSessionsForSubject`                       | method | —                                                                                                                                                                             | Read paths; `#revokeAllForSubject` does the revoking.                                                                                                                                                                                                                                   |
+| `#revokeAllForSubject`                                         | method | `(subject: string, reason?: SessionRevocationReason, options?: { exceptSessionToken?: string }) => Promise<number>`                                                           | Revokes every session for a subject; returns the count. Reads the per-subject index (Gotchas).                                                                                                                                                                                          |
+| `#lookupSessionFromJwt`                                        | method | `(jwt, ignoreJwtExpiration?, expectedAudience?)`                                                                                                                              | `aud` must match `expectedAudience`, else the configured audience. Refuses refresh tokens.                                                                                                                                                                                              |
+| `#deleteSession`                                               | method | `(sessionToken, reason: SessionRevocationReason = 'logout')`                                                                                                                  | —                                                                                                                                                                                                                                                                                       |
+| `#issueTokenForSession`                                        | method | `(sessionToken, accessTokenExpiresIn?: Duration) => Promise<AuthenticationToken>`                                                                                             | The lifetime overrides the access token's for this one call, for a holder that never refreshes.                                                                                                                                                                                         |
+| `#rotateSession`                                               | method | `(sessionToken, claimOverrides?, expiration?, device?, factor?)`                                                                                                              | For privilege changes. Carries `familyId` forward and links the new session as the old one's successor; concurrent rotations of one session succeed once. Keeps the old session's `expiresAt` unless `expiration` is passed. `factor` is recorded on the new session in the same write. |
+| `#refreshSession`                                              | method | `(refreshToken, expectedAudience?, guard?) => Promise<AuthenticationToken>`                                                                                                   | Rotation with replay detection. `guard` runs after the `jti` is claimed. Inside `refreshReuseGrace` a reuse gets the first exchange's pair back.                                                                                                                                        |
+| `#revokeByRefreshToken`                                        | method | `(refreshToken, expectedAudience?) => Promise<{ subject; sessionToken; count } \| undefined>`                                                                                 | Logout without a live access token. Verifies like `refreshSession` without claiming the `jti`, revokes the family with reason `'logout'`, only for the token's `sub`. Never throws; `undefined` when nothing was revoked.                                                               |
 
 ### Factors
 
@@ -300,16 +300,16 @@ registry.register(AuthenticationSchemeHandler).useClass(AuthenticationSchemeHand
 // registry.register(AuthenticationHandlerMap).useMap(AuthenticationHandlerMap).set('bearer', ChainedAuthenticationHandler);
 
 // Sessions
-registry
-  .register(AuthenticationSessionServiceOptions)
-  .useValue(
-    new AuthenticationSessionServiceOptions(
-      'https://auth.example.com',
-      ['https://api.example.com'],
-      Duration.fromObject({ minutes: 15 }),
-      Duration.fromObject({ days: 30 }),
-    ),
-  );
+registry.register(AuthenticationSessionServiceOptions).useValue(
+  new AuthenticationSessionServiceOptions(
+    'https://auth.example.com',
+    ['https://api.example.com'],
+    Duration.fromObject({ days: 30 }), // session: how long a sign-in lasts
+    Duration.fromObject({ days: 30 }), // refresh token: never outlives its session
+    undefined, // refreshReuseGrace
+    Duration.fromObject({ minutes: 15 }), // access token
+  ),
+);
 
 // Policies — bundled mappings spread into your registry
 const policies = new PolicyRegistryMap();
@@ -446,6 +446,9 @@ checks belong to the app:
   `createAuthenticatorFactorFromRegistration` / `createFidoFactorFromRegistration`, which refuse a
   mismatch with a 400. Do not mint your own ids or touch the `*_factor_registration_{actorId}`
   cache key to get this; it is internal.
+- **Registration completion spends the registration before calling `createFactor`.** So one
+  registration never creates two factors. A `createFactor` that throws leaves nothing to retry:
+  start a new registration.
 - **`completeMfa` checks eligibility twice, on purpose.** The method (and, for an authenticator
   proof, the `methodId`) is checked before the proof reaches a factor service, so an ineligible
   proof cannot spend the single-use sub-challenge behind it; the full `methodId` check runs again
@@ -457,6 +460,11 @@ checks belong to the app:
   `AuthenticationSessionService` was passed to the constructor (bind it in DI and this is the
   default). Construct the orchestrator without one and prior tokens keep working until the caller
   revokes them.
+- **Changing or removing a password signs the actor out everywhere, the current session included.**
+  `updatePasswordFactor`, `changePassword`, and `deleteFactor` revoke with reason `'credential_change'`
+  when an `AuthenticationSessionService` is bound. On a self-service route pass
+  `{ keepSessionToken: session.sessionToken }` as the last argument. `{ revokeSessions: false }` opts
+  out. `password.sessions_not_revoked` means no session service was bound: alert on it.
 - **A recovery session performs one action.** The `grantedActions` of a `full_recovery` session are
   alternatives, so do everything a full recovery needs in `onFullRecovery`, not in a second
   `completeRecovery`, which is a 404. The session is redeemed before the action and put back, for its
@@ -601,6 +609,16 @@ checks belong to the app:
 - **A blank `userAgent` means absent, and that is load-bearing.** Both adapters set it to `''` when
   the header is missing — Koa's `ctx.get`, and the Fastify plugin explicitly — so
   `normaliseSessionDevice` drops it. Skip that and every session records an empty string.
+- **An access token's claims are readable by whoever holds it.** By default an ordinary session's token
+  carries its `factors` and `claims`; one for a session with its own `audience`, or an OAuth grant,
+  carries only `sessionToken`. `accessTokenContent` (`'session' | 'reference' | string[]`) overrides
+  that for every session. On the server read `lookupSessionFromJwt(...).session`, never
+  `jwtPayload.claims`.
+- **A refresh token cannot outlive its session.** Its `exp` is the sooner of `refreshExpiresIn` and the
+  session's `expiresAt`. `expiresIn` is therefore how long a sign-in lasts: for short access tokens on
+  a long sign-in, set `accessTokenExpiresIn`, not a short `expiresIn`.
+- **An empty audience list accepts nothing.** `expectedAudience: []` refuses every token, and
+  `AuthenticationSessionServiceOptions` throws on `[]` or a blank audience.
 - **An audience mismatch is refused before the cache is read.** It records `session.validation_failed`
   with `audience_mismatch`, attributed to the token's `sub`. The token was signed by this service, so
   a recurring one means a client is sending one resource's token to another.
@@ -631,6 +649,9 @@ checks belong to the app:
 - **`session.device` describes where the session began.** A rotation carries it forward rather than
   re-stamping, since a step-up happens on a live request but the origin has not changed. Pass a block
   to `rotateSession` to override.
+- **`verifyPassword` does not say why it refused.** A missing factor, an inactive one, and a wrong
+  password all answer `invalid_credentials`; `reset_password` is answered only after the password
+  matched. Read the reason from the `password.verify.failed` audit event, never from the response.
 - **A deactivated federated factor refuses the identity with a 401.** `OidcFactorService`,
   `OAuth2FactorService`, and the SAML service answer `invalid_factor` for a factor whose `active` is
   false, on sign-in, link, and step-up, and never fall back to an email match. A repository must return

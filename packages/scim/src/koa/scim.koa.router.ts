@@ -3,6 +3,7 @@ import { bodyParserMiddleware, ServerKitRouter } from '@maroonedsoftware/koa';
 import type Router from '@koa/router';
 import { SCIM_MEDIA_TYPE } from '../scim.media.type.js';
 import { createScimRouteTable, scimServicesFrom, type ScimEndpointOptions, type ScimServices } from '../http/scim.endpoints.js';
+import { resolveScimRouteGuards, type ScimRouteGuards } from '../http/scim.route.guards.js';
 import { ScimUserService } from '../services/scim.user.service.js';
 import { ScimGroupService } from '../services/scim.group.service.js';
 import { ScimServiceProviderService } from '../services/scim.service.provider.service.js';
@@ -13,8 +14,12 @@ import { ScimServiceProviderService } from '../services/scim.service.provider.se
  * called with each request's context (see {@link fromRequestContainer}).
  */
 export type CreateScimRouterOptions = ScimEndpointOptions<ServerKitContext> & {
-  /** Optional middleware mounted on every route (e.g. `requireScimScope('users:read')`). */
-  routeGuards?: ServerKitRouterMiddleware[];
+  /**
+   * Middleware mounted on every route, before the body is read (e.g. `[requireScimScope('scim')]`).
+   * Required and non-empty, since without it anyone can create and delete accounts. Pass `'none'` to
+   * mount the routes open, when something in front of them authenticates.
+   */
+  routeGuards: ScimRouteGuards<ServerKitRouterMiddleware>;
 };
 
 /**
@@ -50,10 +55,12 @@ export const fromRequestContainer = (ctx: ServerKitContext): ScimServices => ({
  * - `GET    /Schemas`, `GET /Schemas/:id`
  * - `GET    /ResourceTypes`, `GET /ResourceTypes/:id`
  * - `GET    /ServiceProviderConfig`
+ *
+ * @throws {ServerkitError} When `routeGuards` is missing or empty.
  */
 export const createScimRouter = (options: CreateScimRouterOptions): Router<unknown, ServerKitContext> => {
   const router = ServerKitRouter();
-  const guards = options.routeGuards ?? [];
+  const guards = resolveScimRouteGuards(options.routeGuards);
   const json = bodyParserMiddleware([SCIM_MEDIA_TYPE, 'application/json']);
   const servicesFor = scimServicesFrom(options);
 

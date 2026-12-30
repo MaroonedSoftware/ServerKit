@@ -66,7 +66,7 @@ and `RateLimiter` token are `servercore`'s and are re-exported here by name.
 | `errorMiddleware`                   | function                   | `() => ServerKitMiddleware`                                                                    | **Must be first.** Maps errors to responses; emits `error`/`warn` on the app with `ctx`. The builder logs each with `method`, `path` (never the query string), `status`, `requestId`, and `correlationId`; a 4xx `HttpError` logs at `warn`, not `error`.                                                 |
 | `serverKitContextMiddleware`        | function                   | `(container: Container) => ServerKitMiddleware`                                                | **Must be second.** Creates the request scope and registers the live `ctx`. The scope is disposed when the response closes (not when `next()` unwinds, so SSE outlives the handler); resolving from `ctx.container` after that throws.                                                                    |
 | `corsMiddleware`                    | function                   | `(options?: CorsOptions) => ServerKitMiddleware`                                               | `origin` accepts `'*'`, a string, or a `RegExp`.                                                                                                                                                                                                                                                          |
-| `rateLimiterMiddleware`             | function                   | `(rateLimiter: RateLimiter) => ServerKitMiddleware`                                            | Per-IP; 429 when exceeded.                                                                                                                                                                                                                                                                                |
+| `rateLimiterMiddleware`             | function                   | `(rateLimiter: RateLimiter, options?: { key?: (ctx) => string }) => ServerKitMiddleware`       | Per `ctx.ip` unless `key` is given; 429 when exceeded.                                                                                                                                                                                                                                                    |
 | `RateLimiter`                       | interface + abstract class | `extends RateLimiterAbstract`                                                                  | DI token for a `rate-limiter-flexible` limiter.                                                                                                                                                                                                                                                           |
 | `authenticationMiddleware`          | function                   | `(options?: AuthenticationMiddlewareOptions) => ServerKitMiddleware`                           | Resolves `Authorization` via `AuthenticationSchemeHandler` into `ctx.authenticationSession`. `anonymousPaths` (exact strings or RegExps against `ctx.path`) skips the handler entirely; the session stays invalid and the header is still stripped, from both `ctx.req.headers` and `ctx.req.rawHeaders`. |
 | `AuthenticationMiddlewareOptions`   | interface                  | `{ anonymousPaths?: (string \| RegExp)[] }`                                                    | Strings match exactly — no prefix matching; RegExp is the escape hatch.                                                                                                                                                                                                                                   |
@@ -103,19 +103,19 @@ and `RateLimiter` token are `servercore`'s and are re-exported here by name.
 | `ServerKitBodyParser`                  | class          | `parse(source: IncomingMessage \| { req })`                            | Re-exported from `servercore`; matches with `type-is`. |
 | `ServerKitBodySource`                  | type           | `IncomingMessage \| { req: IncomingMessage }`                          | A Koa ctx satisfies it.                                |
 | `defaultParserMappings`                | constant       | `Record<string, ServerKitParserMapping>`                               | Table below. Extend by spreading.                      |
-| `JsonParser` / `JsonParserOptions`     | class          | —                                                                      | Options carry the `bigIntReviver`.                     |
+| `JsonParser` / `JsonParserOptions`     | class          | —                                                                      | No reviver by default: `"100n"` stays a string.        |
 | `TextParser` / `TextParserOptions`     | class          | —                                                                      | —                                                      |
 | `FormParser` / `FormParserOptions`     | class          | —                                                                      | Uses `qs`.                                             |
 | `MultipartParser`                      | class          | —                                                                      | Wraps `@maroonedsoftware/multipart`.                   |
 | `BinaryParser` / `BinaryParserOptions` | class          | —                                                                      | —                                                      |
 
-| MIME subtype                                                                         | Parser                        |
-| ------------------------------------------------------------------------------------ | ----------------------------- |
-| `json`, `application/*+json`                                                         | `JsonParser` (bigint reviver) |
-| `urlencoded`                                                                         | `FormParser`                  |
-| `text`                                                                               | `TextParser`                  |
-| `multipart`                                                                          | `MultipartParser`             |
-| `application/octet-stream`, `application/pdf`, `application/zip`, `application/gzip` | `BinaryParser`                |
+| MIME subtype                                                                         | Parser            |
+| ------------------------------------------------------------------------------------ | ----------------- |
+| `json`, `application/*+json`                                                         | `JsonParser`      |
+| `urlencoded`                                                                         | `FormParser`      |
+| `text`                                                                               | `TextParser`      |
+| `multipart`                                                                          | `MultipartParser` |
+| `application/octet-stream`, `application/pdf`, `application/zip`, `application/gzip` | `BinaryParser`    |
 
 ### SSE
 
@@ -134,22 +134,23 @@ and `RateLimiter` token are `servercore`'s and are re-exported here by name.
 
 ### Lifecycle
 
-| Export                      | Kind      | Shape                                                                                                                                                            | Notes                                                                                                                                               |
-| --------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ServerKitModule<ConfigT>`  | interface | `{ name?, setup?, start?, ready?, shutdown? }`                                                                                                                   | Re-exported from `servercore`. See the lifecycle table in the root AGENTS.md.                                                                       |
-| `ServerKitServerBuilder`    | class     | `setup(config, logger, modules, parserMappings?)`, `setupMiddleware(fn?)`, `setupRoutes(routers)`, `start(port, options?)`, `whenReady()`, `get lifecycleSignal` | Extends `ServerKitServerBuilderBase` from `servercore`. Sets Luxon's default zone to UTC on construction. `start` resolves after the `start` hooks. |
-| `ServerKitStartOptions`     | interface | `{ shutdownGraceMs?: number }`                                                                                                                                   | Default 10 s. `0` force-closes immediately.                                                                                                         |
-| `DEFAULT_SHUTDOWN_GRACE_MS` | constant  | `10_000`                                                                                                                                                         | —                                                                                                                                                   |
+| Export                      | Kind      | Shape                                                                                                                                                                                                   | Notes                                                                                                                                               |
+| --------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ServerKitModule<ConfigT>`  | interface | `{ name?, setup?, start?, ready?, shutdown? }`                                                                                                                                                          | Re-exported from `servercore`. See the lifecycle table in the root AGENTS.md.                                                                       |
+| `ServerKitServerBuilder`    | class     | `new (options?: ServerKitKoaOptions)`, `setup(config, logger, modules, parserMappings?)`, `setupMiddleware(fn?)`, `setupRoutes(routers)`, `start(port, options?)`, `whenReady()`, `get lifecycleSignal` | Extends `ServerKitServerBuilderBase` from `servercore`. Sets Luxon's default zone to UTC on construction. `start` resolves after the `start` hooks. |
+| `ServerKitKoaOptions`       | interface | `{ proxy?: boolean; proxyIpHeader?: string; maxIpsCount?: number }`                                                                                                                                     | `maxIpsCount` defaults to 1 when `proxy` is on, not Koa's 0.                                                                                        |
+| `ServerKitStartOptions`     | interface | `{ shutdownGraceMs?: number }`                                                                                                                                                                          | Default 10 s. `0` force-closes immediately.                                                                                                         |
+| `DEFAULT_SHUTDOWN_GRACE_MS` | constant  | `10_000`                                                                                                                                                                                                | —                                                                                                                                                   |
 
 ### `./serverfeed`
 
-| Export                      | Kind      | Shape                                                                            | Notes                                                                                 |
-| --------------------------- | --------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `serverFeedRouter`          | function  | `(options?: ServerFeedRouterOptions) => ServerKitRouterType`                     | Mounts `GET /server/feed` (configurable), guarded by `requirePolicy`.                 |
-| `ServerFeedRouterOptions`   | interface | `extends SseStreamOptions` with `{ path?, policy?, resolveFeed? }`               | `resolveFeed` defaults to `ctx.container.get(ServerFeed)`.                            |
-| `handleServerFeed`          | function  | `(ctx: ServerFeedContext, feed: ServerFeed, options?: SseStreamOptions) => void` | For mounting the handler on your own route. Re-exported from `servercore/serverfeed`. |
-| `ServerFeedContext`         | interface | `extends SseContext`                                                             | — Re-exported from `servercore/serverfeed`.                                           |
-| `serverFeedFilterFromQuery` | function  | `(query: Record<string, unknown>) => ServerFeedFilter`                           | — Re-exported from `servercore/serverfeed`.                                           |
+| Export                      | Kind      | Shape                                                                            | Notes                                                                                                                     |
+| --------------------------- | --------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `serverFeedRouter`          | function  | `(options: ServerFeedRouterOptions) => ServerKitRouterType`                      | Mounts `GET /server/feed` (configurable), guarded by `requirePolicy`. `policy` is required: name one only operators pass. |
+| `ServerFeedRouterOptions`   | interface | `extends SseStreamOptions` with `{ path?, policy?, resolveFeed? }`               | `resolveFeed` defaults to `ctx.container.get(ServerFeed)`.                                                                |
+| `handleServerFeed`          | function  | `(ctx: ServerFeedContext, feed: ServerFeed, options?: SseStreamOptions) => void` | For mounting the handler on your own route. Re-exported from `servercore/serverfeed`.                                     |
+| `ServerFeedContext`         | interface | `extends SseContext`                                                             | — Re-exported from `servercore/serverfeed`.                                                                               |
+| `serverFeedFilterFromQuery` | function  | `(query: Record<string, unknown>) => ServerFeedFilter`                           | — Re-exported from `servercore/serverfeed`.                                                                               |
 
 ## Canonical usage
 
@@ -184,7 +185,7 @@ SSE, wired to the lifecycle signal so shutdown can drain it:
 ```typescript
 import { serverFeedRouter } from '@maroonedsoftware/koa/serverfeed';
 
-builder.setupRoutes([serverFeedRouter({ signal: builder.lifecycleSignal })]);
+builder.setupRoutes([serverFeedRouter({ policy: 'ops.feed.read', signal: builder.lifecycleSignal })]);
 ```
 
 See [.claude/skills/koa-route](../../.claude/skills/koa-route) and
@@ -246,6 +247,11 @@ See [.claude/skills/koa-route](../../.claude/skills/koa-route) and
   placeholder at construction, so calling `setupMiddleware` first fails.
 - **The constructor sets `Settings.defaultZone = 'utc'` globally.** Constructing a builder changes
   Luxon's behaviour process-wide, including in tests that never start a server.
+- **Behind a proxy, construct `new ServerKitServerBuilder({ proxy: true })`.** `ctx.ip`, the rate
+  limiter's default key, is the socket address otherwise, so every client behind a load balancer
+  shares one bucket. Set `maxIpsCount` to the number of proxies that append to `X-Forwarded-For`
+  (default 1). Never set it to `0` unless the outermost proxy replaces the header: the first entry is
+  whatever the caller sent. Leave `proxy` off when callers can reach the app directly.
 - **`ready` hook failures are logged and do not block**, while `start` hook failures do. Work placed
   in `start` delays boot for every module after it.
 - **`requirePolicy()` defaults to `'auth.session.mfa.satisfied'`.** Calling it bare on a route that
@@ -262,7 +268,8 @@ See [.claude/skills/koa-route](../../.claude/skills/koa-route) and
   `@maroonedsoftware/mcp` is the cautionary case.
 - **`DefaultSignaturePolicy` denies on a length mismatch too**, which is how a missing or empty
   header is handled without tripping `timingSafeEqual`'s equal-length requirement. Diagnostics
-  (header, algorithm, digest, both signatures) go to `internalDetails`; the secret never does.
+  (header, algorithm, digest, the supplied signature) go to `internalDetails`; the secret and the
+  signature that would have been accepted never do.
 - **`ServerKitContext` is declaration-merged** (interface + abstract class) so one symbol is both
   the type and the DI token, like `Logger` and `JobContext`. Do not split it.
 - **`setup` registers `ServerKitContext` as a scoped placeholder** so services can inject it;

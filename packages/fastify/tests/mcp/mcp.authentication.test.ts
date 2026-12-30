@@ -96,7 +96,7 @@ const build = async (config: Partial<McpConfig> = { bearerToken: TOKEN }, order:
     plugins: container => [errorPlugin(container), serverKitContextPlugin(container), bodyParserPlugin(), authenticationPlugin()],
   });
 
-  app.post('/mcp', { config: { body: ['application/json'] }, preHandler: [requirePolicy({ policy: false })] }, async (request, reply) => {
+  app.post('/mcp', { config: { body: ['application/json'] }, onRequest: [requirePolicy({ policy: false })] }, async (request, reply) => {
     const dispatcher = request.container.get(McpDispatcher);
     const context = createMcpRequestContext({
       requestId: request.requestId,

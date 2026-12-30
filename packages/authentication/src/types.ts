@@ -104,7 +104,10 @@ export interface AuthenticationSession {
   lastAccessedAt: DateTime;
   /** Factors that have been satisfied in this session. */
   factors: AuthenticationSessionFactor[];
-  /** Arbitrary claims to embed in tokens issued from this session. */
+  /**
+   * Arbitrary claims about the session. Whether its access tokens carry them, readable by whoever
+   * holds the token, is `AuthenticationSessionServiceOptions.accessTokenContent`.
+   */
   claims: Record<string, unknown>;
   /**
    * Identifier shared across every refresh-token rotation that descends from
@@ -143,8 +146,9 @@ export interface AuthenticationSession {
 
 /**
  * The reason a session was revoked, carried on the `session.revoked` audit event.
+ * `'credential_change'` is a password changed or removed while the session was live.
  */
-export type SessionRevocationReason = 'logout' | 'rotate' | 'theft' | 'expiry' | 'recovery';
+export type SessionRevocationReason = 'logout' | 'rotate' | 'theft' | 'expiry' | 'recovery' | 'credential_change';
 
 /**
  * Sentinel value representing an unauthenticated or failed authentication state.

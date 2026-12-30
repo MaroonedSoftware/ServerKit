@@ -3,6 +3,10 @@ import type { FastifyReply } from 'fastify';
 import { openSseReply } from '../src/sse/sse.reply.js';
 import { fakeRes } from './sse.response.fake.js';
 
+/** A reply over a fake raw response, with no headers set on it. */
+const fakeReply = (res: ReturnType<typeof fakeRes>, hijack: () => void = vi.fn()): FastifyReply =>
+  ({ raw: Object.assign(res, { setHeader: vi.fn(), removeHeader: vi.fn() }), hijack, getHeaders: () => ({}) }) as unknown as FastifyReply;
+
 describe('openSseReply', () => {
   it('hijacks the reply before writing the streaming headers to the raw response', () => {
     const res = fakeRes();
@@ -12,7 +16,7 @@ describe('openSseReply', () => {
       order.push('writeHead');
       original(status, headers);
     };
-    const reply = { raw: res, hijack: vi.fn(() => order.push('hijack')) } as unknown as FastifyReply;
+    const reply = fakeReply(res, () => order.push('hijack'));
 
     const stream = openSseReply(reply, { heartbeatMs: 0 });
     stream.event({ data: 'hello' });
@@ -27,7 +31,7 @@ describe('openSseReply', () => {
 
   it('forwards stream options', () => {
     const res = fakeRes();
-    const reply = { raw: res, hijack: vi.fn() } as unknown as FastifyReply;
+    const reply = fakeReply(res);
     const controller = new AbortController();
 
     const stream = openSseReply(reply, { heartbeatMs: 0, headers: { 'X-Custom': 'yes' }, signal: controller.signal });

@@ -159,13 +159,18 @@ describe('password credential changes', () => {
 
     // changePassword is the recovery path's credential change; updatePasswordFactor
     // is the actor changing their own, checked against history.
-    expect(events.map(e => e.type)).toEqual(['password.updated', 'password.changed']);
+    expect(events.map(e => e.type)).toEqual([
+      'password.updated',
+      'password.sessions_not_revoked',
+      'password.changed',
+      'password.sessions_not_revoked',
+    ]);
   });
 
   it('records a removal', async () => {
     await build().deleteFactor('user-1');
 
-    expect(events).toMatchObject([{ type: 'password.deleted', category: 'credential', actorId: 'user-1' }]);
+    expect(events[0]).toMatchObject({ type: 'password.deleted', category: 'credential', actorId: 'user-1' });
   });
 
   it('records a cleared lockout as a privilege change', async () => {

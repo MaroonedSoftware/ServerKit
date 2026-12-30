@@ -105,9 +105,9 @@ export interface SignaturePolicyContext<TOptions = SignatureOptions> {
  * subclass and re-register under the same name to change the rule (e.g. accept
  * a rotated secret during a key rollover) without touching `requireSignature`.
  *
- * On deny, the diagnostics (`header`, `algorithm`, `digest`, the computed and
- * supplied signatures, and the timestamp, `now`, and window when relevant) are attached to
- * `internalDetails`: operator/log-only, never on the wire, and the secret is never included.
+ * On deny, the diagnostics (`header`, `algorithm`, `digest`, the supplied signature, and the
+ * timestamp, `now`, and window when relevant) are attached to `internalDetails`: operator/log-only,
+ * never on the wire. Neither the secret nor the signature that would have been accepted is included.
  * `requireSignature` surfaces these under the thrown `HttpError.internalDetails`.
  */
 @Injectable()
@@ -154,15 +154,13 @@ export class DefaultSignaturePolicy extends Policy<SignaturePolicyContext> {
     }
 
     const signature = getHeader(header);
-    const computedSignature = computeRequestSignature(secret, algorithm, digest, rawBody, timestamp, prefix);
-    const expected = Buffer.from(computedSignature);
+    const expected = Buffer.from(computeRequestSignature(secret, algorithm, digest, rawBody, timestamp, prefix));
     const provided = Buffer.from(signature ?? '');
 
     if (expected.length !== provided.length || !timingSafeEqual(expected, provided)) {
       return this.deny('invalid_signature' satisfies SignatureFailureReason, undefined, {
         message: 'Invalid signature',
         header,
-        computedSignature,
         signature,
         algorithm,
         digest,

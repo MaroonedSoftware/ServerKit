@@ -30,7 +30,7 @@ response serialization) for the `/zod` subpath.
   lines, `request.log`, and plugin warnings land wherever the application logs.
 - Routes are plain Fastify plugins passed to `setupRoutes`, optionally mounted under a prefix.
 - `bodyParserPlugin`: body parsing through ServerKit's DI parsers, gated by each route's
-  `config.body` allow-list, with the shared 400 / 411 / 415 / 422 contract. The parsed value lands
+  `config.body` allow-list, with the shared 400 / 411 / 413 / 415 / 422 contract. The parsed value lands
   on Fastify's own `request.body`, the raw bytes on `request.rawBody`.
 - `corsPlugin` (`@fastify/cors` with `'*'`, exact, and RegExp origins), `rateLimiterPlugin`
   (per-IP `rate-limiter-flexible`, 429 with `retry-after` / `x-ratelimit-*`), and
@@ -55,7 +55,7 @@ import { ServerKitServerBuilder, requirePolicy } from '@maroonedsoftware/fastify
 import type { FastifyPluginAsync } from 'fastify';
 
 const invoiceRoutes: FastifyPluginAsync = async app => {
-  app.post('/invoices', { config: { body: ['application/json'] }, preHandler: [requirePolicy()] }, async request => {
+  app.post('/invoices', { config: { body: ['application/json'] }, onRequest: [requirePolicy()] }, async request => {
     const body = await parseAndValidate(request.body, CreateInvoice);
     return request.container.get(InvoiceService).create(body);
   });
@@ -92,7 +92,9 @@ encapsulated and its hooks would never run.
 ### Routes
 
 A route plugin is an ordinary Fastify plugin. Guards are Fastify hook handlers listed in the
-route's `preHandler`, in order, and throwing an `HttpError` rejects the request. Route plugins are
+route's options, in order, and throwing an `HttpError` rejects the request. Put `requirePolicy` in
+`onRequest`, so a caller it refuses is answered before the body is read. A guard that needs the body,
+such as `requireSignature`, goes in `preHandler`. Route plugins are
 encapsulated, so a hook one adds applies only to its own routes:
 
 ```typescript
@@ -104,7 +106,8 @@ const adminRoutes: FastifyPluginAsync = async app => {
 builder.setupRoutes([{ plugin: adminRoutes, prefix: '/admin' }]);
 ```
 
-Use `onRequest` rather than `preHandler` when a request must be rejected before its body is read.
+A route that accepts a body and has `requirePolicy` in `preValidation` or `preHandler` still works,
+and logs a warning at startup.
 
 ### Logging
 
@@ -127,8 +130,8 @@ there still carry the ServerKit context once `setupPlugins` has run.
 ```typescript
 builder.setupPlugins(container => serverKitDefaultPlugins(container, { authentication: { anonymousPaths: ['/health', /^\/public\//] } }));
 
-app.get('/profile', { preHandler: [requirePolicy()] }, handler); // default 'auth.session.mfa.satisfied' gate
-app.post('/mfa/enroll', { preHandler: [requirePolicy({ policy: false })] }, handler); // valid session only
+app.get('/profile', { onRequest: [requirePolicy()] }, handler); // default 'auth.session.mfa.satisfied' gate
+app.post('/mfa/enroll', { onRequest: [requirePolicy({ policy: false })] }, handler); // valid session only
 app.post('/webhooks/github', { config: { body: ['application/json'] }, preHandler: [requireSignature('webhook')] }, handler);
 ```
 
@@ -165,13 +168,14 @@ socket address. Behind a load balancer that is the proxy, so every client shares
 bucket. Turn on Fastify's proxy support to read the forwarded address instead:
 
 ```typescript
-new ServerKitServerBuilder({ fastify: { trustProxy: true } });
+new ServerKitServerBuilder({ fastify: { trustProxy: 1 } }); // the number of proxies in front of the app
 ```
 
 This is off by default deliberately. If nothing in front of the app strips `X-Forwarded-For`, any
 caller can set it and take a fresh rate-limit bucket per request, so enable it only when a proxy
-you control sets the header. `trustProxy` also accepts an address, a subnet, a list, or a hop
-count when you need to be specific about which proxies to believe.
+you control sets the header. `trustProxy` also accepts an address, a subnet, or a list. Avoid
+`true` unless the outermost proxy replaces the header: it takes the first address in it, which is
+the caller's to write when the proxy only appends.
 
 ### Body parsing
 
@@ -184,7 +188,7 @@ app.post('/invoices', { config: { body: ['application/json'] } }, async request 
 
 - The parsed value is on `request.body` and the raw bytes on `request.rawBody`.
 - A route with no `config.body` accepts no body: sending one is a 400. A missing required body is
-  a 411, a disallowed type a 415, an unreadable one a 422.
+  a 411, a disallowed type a 415, one past its parser's `limit` a 413, an unreadable one a 422.
 - Fastify's `bodyLimit` acts only as a `Content-Length` pre-check (a 413). The ceiling enforced
   while reading is the parser's own option, e.g. `JsonParserOptions.limit`.
 - `GET`, `HEAD`, and `TRACE` are never parsed by Fastify, so they carry no `request.body`.
@@ -204,7 +208,8 @@ app.get('/events', async (_request, reply) => {
 `openSseReply` hijacks the reply and hands the raw socket to the shared SSE transport. Do not
 `send` afterwards. Always pass `builder.lifecycleSignal` so shutdown drains open streams instead
 of waiting out the grace period, and register cleanup with `stream.onClose`. Headers are flushed
-on the first write (an event, a comment, or the heartbeat), not when the stream opens.
+on the first write (an event, a comment, or the heartbeat), not when the stream opens. Headers
+already set on the reply, `corsPlugin`'s included, are sent with the stream's own.
 
 ## Zod schemas
 
@@ -237,11 +242,12 @@ JSON Schema cannot express, such as `z.date()`, fails at boot rather than per re
 ```typescript
 import { serverFeedRoutes } from '@maroonedsoftware/fastify/serverfeed';
 
-builder.setupRoutes([serverFeedRoutes({ signal: builder.lifecycleSignal })]);
+builder.setupRoutes([serverFeedRoutes({ policy: 'ops.feed.read', signal: builder.lifecycleSignal })]);
 ```
 
-Mounts `GET /server/feed` (configurable via `path`), guarded by `requirePolicy` (`policy` to
-change or `false` for session-only), streaming the `ServerFeed` bus registered in DI (or one from
+Mounts `GET /server/feed` (configurable via `path`), guarded by `requirePolicy`. `policy` is
+required, because every subscriber sees the whole server's activity: name one only operators pass
+(`MFA_SATISFIED_POLICY` admits any user with two factors, `false` any session). Streams the `ServerFeed` bus registered in DI (or one from
 `resolveFeed`). Clients resume with `Last-Event-ID` or `?lastEventId=` and filter with
 `?source=a,b&kind=progress,status&level=warn&correlationId=…`. Requires the optional peer
 `@maroonedsoftware/serverfeed`.
@@ -282,7 +288,7 @@ change or `false` for session-only), streaming the `ServerFeed` bus registered i
 
 - `ServerKitRoutes` and `ServerKitRouteMount` for typing route plugins passed to `setupRoutes`.
 - `openSseReply(reply, options?)`; the SSE types and frame helpers are re-exported from servercore.
-- `@maroonedsoftware/fastify/serverfeed`: `serverFeedRoutes(options?)`, `ServerFeedRoutesOptions`,
+- `@maroonedsoftware/fastify/serverfeed`: `serverFeedRoutes(options)`, `ServerFeedRoutesOptions`,
   plus `handleServerFeed`, `ServerFeedContext`, and `serverFeedFilterFromQuery` re-exported from
   `@maroonedsoftware/servercore/serverfeed`.
 - `@maroonedsoftware/fastify/zod`: `zodPlugin(options?)`, `ZodPluginOptions`, `zodValidatorCompiler()`,

@@ -358,14 +358,15 @@ export class EmailFactorService {
   /**
    * Complete email factor registration by verifying the code/token and persisting the factor.
    *
-   * On success the cached registration entries (under both the registration id
-   * and the email value) are deleted so the code/token cannot be replayed.
+   * A right code spends the registration before the factor is created, so concurrent
+   * completions create one factor and the rest get a 404. If creating the factor then
+   * fails, the user starts a new registration.
    *
    * @param actorId        - The actor to attach the factor to.
    * @param registrationId - The registration reference returned by {@link registerEmailFactor}.
    * @param code           - The code or magic link token submitted by the user.
    * @returns The newly persisted {@link EmailFactor}.
-   * @throws HTTP 404 when the registration has expired or does not exist.
+   * @throws HTTP 404 when the registration has expired, does not exist, or was already completed.
    * @throws HTTP 429 when the registration has had too many wrong codes, which destroys it, or the
    *   email address has had too many across registrations.
    * @throws HTTP 400 when the code/token is invalid.
@@ -395,10 +396,13 @@ export class EmailFactorService {
       throw httpError(429).withDetails({ code: 'too many attempts' });
     }
 
-    const factor = await this.emailFactorRepository.createFactor(actorId, payload.value);
-
-    await this.cache.delete(this.getRegistrationKey(registrationId));
+    // The take is the arbiter: of two concurrent completions, only one creates a factor.
+    if ((await this.cache.take(this.getRegistrationKey(registrationId))) === null) {
+      throw httpError(404).withDetails({ registrationId: 'not found' });
+    }
     await this.cache.delete(this.getRegistrationKey(payload.value));
+
+    const factor = await this.emailFactorRepository.createFactor(actorId, payload.value);
 
     await this.audit.record({
       type: 'email.factor.created',
