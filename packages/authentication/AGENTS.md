@@ -457,6 +457,11 @@ checks belong to the app:
   `AuthenticationSessionService` was passed to the constructor (bind it in DI and this is the
   default). Construct the orchestrator without one and prior tokens keep working until the caller
   revokes them.
+- **A recovery session performs one action.** The `grantedActions` of a `full_recovery` session are
+  alternatives, so do everything a full recovery needs in `onFullRecovery`, not in a second
+  `completeRecovery`, which is a 404. The session is redeemed before the action and put back, for its
+  remaining time, when the action throws, so a hook may run again after a failure: make hooks safe to
+  repeat.
 - **Only a recovery code completes `mfa_recovery` or `full_recovery`.** The default `RecoveryAllowedPolicy`
   denies `email` and `phone` for them with `mfa_recovery_requires_recovery_code` or
   `full_recovery_requires_recovery_code`, unless `recoveryAdminApproved` is set. An actor with no codes

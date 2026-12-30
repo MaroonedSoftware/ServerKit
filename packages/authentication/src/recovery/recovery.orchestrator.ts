@@ -33,7 +33,7 @@ import {
  * verified. The orchestrator stamps these on the recovery session at
  * {@link RecoveryOrchestrator.verifyChannel} time, and
  * {@link RecoveryOrchestrator.completeRecovery} enforces them without
- * re-consulting policy.
+ * re-consulting policy. They are alternatives: a session performs one of them.
  */
 const grantedActionsByReason: Record<RecoveryReason, RecoveryActionKind[]> = {
   password_reset: ['resetPassword'],
@@ -92,8 +92,8 @@ export class RecoveryOrchestratorHooksProvider {
  *    challenge, mints a recovery session whose `grantedActions` is derived
  *    from `reason`.
  * 4. {@link completeRecovery} — the caller submits an action consistent with
- *    `grantedActions`. The orchestrator dispatches to the relevant factor
- *    service (or hook) and redeems the recovery session.
+ *    `grantedActions`. The orchestrator redeems the recovery session and
+ *    dispatches to the relevant factor service (or hook).
  *
  * When an {@link AuthenticationSessionService} is supplied, `resetPassword`,
  * `rebindMfaFactor`, and `fullRecovery` revoke the actor's existing authentication sessions (reason
@@ -375,7 +375,7 @@ export class RecoveryOrchestrator {
    * redeemed here.
    *
    * @throws HTTP 403 when the `'auth.recovery.allowed'` policy denies the proof's channel for this reason.
-   * @throws HTTP 404 when the recovery challenge has expired or does not exist, or when an
+   * @throws HTTP 404 when the recovery challenge has expired, does not exist, or was redeemed by a concurrent call, or when an
    *   email proof carries an `issueMethod` the underlying channel challenge was not issued under.
    * @throws HTTP 400 when the proof's channel doesn't match the selected channel, when the
    *   proof's `channelChallengeId` is not the one this challenge issued, or when the verified
@@ -429,7 +429,11 @@ export class RecoveryOrchestrator {
       throw httpError(400).withDetails({ channel: 'not eligible for this challenge' });
     }
 
-    await this.challengeService.redeem(challengeId);
+    // The redeem is the arbiter: of two concurrent valid proofs, only one mints a session.
+    if (!(await this.challengeService.redeem(challengeId))) {
+      await this.auditRejected(challengeId, 'challenge_not_found', challenge.actor.actorId, verifiedVia.channel);
+      throw httpError(404).withDetails({ challengeId: 'not found' });
+    }
 
     const grantedActions = grantedActionsByReason[challenge.reason];
 
@@ -481,14 +485,19 @@ export class RecoveryOrchestrator {
 
   /**
    * Complete a recovery flow by performing an action authorised by the
-   * recovery session. The session is single-use and is redeemed regardless of
-   * action success.
+   * recovery session.
+   *
+   * A session performs **one** action, whatever its reason: the several
+   * `grantedActions` of a `full_recovery` session are alternatives. It is redeemed
+   * before the action runs, so of two concurrent calls only one acts. When the
+   * action fails (a refused password, a hook that throws), the session is put back
+   * for the time it had left and the caller may try again.
    *
    * A successful `resetPassword`, `rebindMfaFactor`, or `fullRecovery` revokes the
    * actor's existing authentication sessions when an {@link AuthenticationSessionService} was
    * supplied to the constructor; without one, the caller must do it.
    *
-   * @throws HTTP 404 when the recovery session has expired or does not exist.
+   * @throws HTTP 404 when the recovery session has expired, does not exist, or was already used.
    * @throws HTTP 403 when the requested action is not in the session's `grantedActions`.
    * @throws HTTP 501 for `rebindMfaFactor` when no `onRebindMfaFactor` hook is bound. The session is not spent.
    */
@@ -511,6 +520,38 @@ export class RecoveryOrchestrator {
         .withDetails({ action: 'rebindMfaFactor is not supported' })
         .withInternalDetails({ message: 'no onRebindMfaFactor hook is bound on RecoveryOrchestratorHooksProvider' });
     }
+
+    // The redeem is the arbiter: of two concurrent calls, only one performs an action.
+    if (!(await this.sessionService.redeem(recoverySessionToken))) {
+      throw httpError(404).withDetails({ recoverySessionToken: 'not found' });
+    }
+    try {
+      await this.performAction(actorId, action);
+    } catch (error) {
+      // A failed restore costs the caller a retry. The reason the action failed is the error worth reporting.
+      await this.sessionService.restore(session).catch(() => undefined);
+      throw error;
+    }
+
+    // The terminal event: an out-of-band credential change actually happened.
+    await this.audit.record({
+      type: 'recovery.completed',
+      category: 'credential',
+      outcome: 'success',
+      actorId,
+      data: { action: action.kind },
+    });
+
+    return {
+      actor: session.actor as TargetActor<K>,
+      action,
+      performedAt: DateTime.utc(),
+    };
+  }
+
+  /** Dispatch one recovery action to the factor service or hook that performs it. */
+  private async performAction(actorId: string, action: RecoveryAction): Promise<void> {
+    const { hooks } = this.hooksProvider;
 
     switch (action.kind) {
       case 'resetPassword': {
@@ -537,23 +578,6 @@ export class RecoveryOrchestrator {
         break;
       }
     }
-
-    await this.sessionService.redeem(recoverySessionToken);
-
-    // The terminal event: an out-of-band credential change actually happened.
-    await this.audit.record({
-      type: 'recovery.completed',
-      category: 'credential',
-      outcome: 'success',
-      actorId,
-      data: { action: action.kind },
-    });
-
-    return {
-      actor: session.actor as TargetActor<K>,
-      action,
-      performedAt: DateTime.utc(),
-    };
   }
 
   /**

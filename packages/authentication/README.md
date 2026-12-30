@@ -1188,7 +1188,11 @@ generation time. Verification is rate-limited under a per-actor key
 is verified. They live under a distinct cache key prefix
 (`recovery_session_*`) and have **no JWT issuance path**, so a recovery token
 structurally cannot be resolved through `AuthenticationSessionService.getSession`
-and cannot authorise application endpoints.
+and cannot authorise application endpoints. A session performs one action, whatever
+its reason: the several `grantedActions` of a `full_recovery` session are
+alternatives. `completeRecovery` redeems the session before it acts, so two
+concurrent calls cannot both act, and puts it back for its remaining time when the
+action fails, so a refused password can be corrected and sent again.
 
 Wiring:
 

@@ -70,7 +70,7 @@ export interface RecoverySessionPayload<K extends string = string> {
   actor: TargetActor<K>;
   reason: RecoveryReason;
   verifiedVia: { channel: RecoveryChannel; methodId?: string };
-  /** Action kinds the holder may pass to {@link RecoveryOrchestrator.completeRecovery}. */
+  /** Action kinds the holder may pass to {@link RecoveryOrchestrator.completeRecovery}. Alternatives: the session performs one. */
   grantedActions: RecoveryActionKind[];
   issuedAt: DateTime;
   expiresAt: DateTime;
@@ -149,6 +149,7 @@ export type RecoveryProof =
 export interface VerifyChannelResult {
   recoverySessionToken: string;
   expiresAt: DateTime;
+  /** The actions the session may perform. Alternatives: it performs one of them, then it is spent. */
   grantedActions: RecoveryActionKind[];
 }
 

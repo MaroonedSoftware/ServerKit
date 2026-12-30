@@ -111,11 +111,21 @@ export class RecoverySessionService {
   /**
    * Look up and delete a recovery session atomically, so concurrent redeems
    * succeed at most once. Returns `null` when the session has expired, does
-   * not exist, or was already redeemed. Recovery sessions are single-use; the
-   * orchestrator always redeems on {@link RecoveryOrchestrator.completeRecovery}.
+   * not exist, or was already redeemed. {@link RecoveryOrchestrator.completeRecovery}
+   * redeems before it acts, so this is what makes a session good for one action.
    */
   async redeem(token: string): Promise<RecoverySessionPayload | null> {
     const data = await this.cache.take(this.getKey(token));
     return data ? this.deserialize(data) : null;
+  }
+
+  /**
+   * Put a redeemed session back under its own token, for the time it had left, when
+   * the action it was redeemed for failed. Does nothing once the session has expired.
+   */
+  async restore(session: RecoverySessionPayload): Promise<void> {
+    const remaining = session.expiresAt.diff(DateTime.utc());
+    if (remaining.toMillis() <= 0) return;
+    await this.cache.set(this.getKey(session.recoverySessionToken), this.serialize(session), remaining);
   }
 }

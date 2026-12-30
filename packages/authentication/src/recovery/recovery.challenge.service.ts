@@ -102,7 +102,8 @@ export class RecoveryChallengeService {
 
   /**
    * Update the cached challenge with the actor's selected channel and the
-   * id of the per-factor sub-challenge issued for it. Refreshes the TTL.
+   * id of the per-factor sub-challenge issued for it. Keeps the original expiry,
+   * and does not bring back a challenge redeemed in the meantime.
    */
   async attachChannelSelection(
     challengeId: string,
@@ -116,7 +117,8 @@ export class RecoveryChallengeService {
       selectedChannel: selection.selectedChannel,
       channelChallengeId: selection.channelChallengeId,
     };
-    await this.cache.set(this.getKey(challengeId), this.serialize(updated), this.options.ttl);
+    // No TTL: `update` then preserves the expiry, which selecting a channel must not extend.
+    await this.cache.update(this.getKey(challengeId), this.serialize(updated));
     return updated;
   }
 
