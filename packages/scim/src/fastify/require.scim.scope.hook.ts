@@ -1,4 +1,4 @@
-import type { preHandlerAsyncHookHandler } from 'fastify';
+import type { onRequestAsyncHookHandler } from 'fastify';
 import type {} from '@maroonedsoftware/fastify';
 import { assertScimScope } from '../scope/scim.scope.js';
 
@@ -13,10 +13,10 @@ import { assertScimScope } from '../scope/scim.scope.js';
  * {@link assertScimScope}, shared with the Koa transport.
  *
  * @param scope - The scope the route requires.
- * @returns A Fastify hook handler for {@link ScimRoutesOptions.routeGuards} (or any route's `preHandler`).
+ * @returns A Fastify hook handler for {@link ScimRoutesOptions.routeGuards} (or any route's `onRequest`).
  * @throws {ScimError} 401 when the session is missing or invalid, 403 `insufficientScope` when the scope is not granted.
  */
-export const requireScimScope = (scope: string): preHandlerAsyncHookHandler => {
+export const requireScimScope = (scope: string): onRequestAsyncHookHandler => {
   return async request => {
     assertScimScope(request.authenticationSession, scope);
   };

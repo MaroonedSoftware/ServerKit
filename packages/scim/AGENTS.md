@@ -37,7 +37,7 @@ dependencies: `@maroonedsoftware/authentication`, `@maroonedsoftware/errors`,
   optional peers.
 - **Depended on by:** nothing internal.
 - **Subpath exports:** `@maroonedsoftware/scim/koa` (router and Koa middleware) and
-  `@maroonedsoftware/scim/fastify` (route plugin and `preHandler` guard). The root entry
+  `@maroonedsoftware/scim/fastify` (route plugin and `onRequest` guard). The root entry
   never imports a framework, following the optional-peer + subpath pattern in the root AGENTS.md.
 
 ## API surface
@@ -121,14 +121,14 @@ dependencies: `@maroonedsoftware/authentication`, `@maroonedsoftware/errors`,
 
 ### Koa transport (`@maroonedsoftware/scim/koa`)
 
-| Export                      | Kind     | Shape                                                                                                                          | Notes                                                                                                                                              |
-| --------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `scimErrorMiddleware`       | function | `() => ServerKitMiddleware`                                                                                                    | **Replaces** `errorMiddleware()` on the SCIM mountpoint.                                                                                           |
-| `scimContentTypeMiddleware` | function | `() => ServerKitMiddleware`                                                                                                    | Enforces `application/scim+json`.                                                                                                                  |
-| `requireScimScope`          | function | `(scope: string) => ServerKitRouterMiddleware`                                                                                 | Reads `ctx.authenticationSession.claims.scimScopes`, else its delegated scopes. `*` grants everything.                                             |
-| `createScimRouter`          | function | `(options: CreateScimRouterOptions) => Router<unknown, ServerKitContext>`                                                      | Mounts every endpoint below.                                                                                                                       |
-| `CreateScimRouterOptions`   | type     | `{ userService, groupService, serviceProviderService } \| { resolveServices }`, plus `{ routeGuards?, maxResults?, baseUrl? }` | `maxResults` defaults to the service-provider config's `filter.maxResults`, then 200. Set `baseUrl` whenever the router is mounted under a prefix. |
-| `fromRequestContainer`      | function | `(ctx: ServerKitContext) => ScimServices`                                                                                      | A `resolveServices` taking the three services from `ctx.container`.                                                                                |
+| Export                      | Kind     | Shape                                                                                                                         | Notes                                                                                                                                              |
+| --------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scimErrorMiddleware`       | function | `() => ServerKitMiddleware`                                                                                                   | **Replaces** `errorMiddleware()` on the SCIM mountpoint.                                                                                           |
+| `scimContentTypeMiddleware` | function | `() => ServerKitMiddleware`                                                                                                   | Enforces `application/scim+json`.                                                                                                                  |
+| `requireScimScope`          | function | `(scope: string) => ServerKitRouterMiddleware`                                                                                | Reads `ctx.authenticationSession.claims.scimScopes`, else its delegated scopes. `*` grants everything.                                             |
+| `createScimRouter`          | function | `(options: CreateScimRouterOptions) => Router<unknown, ServerKitContext>`                                                     | Mounts every endpoint below.                                                                                                                       |
+| `CreateScimRouterOptions`   | type     | `{ userService, groupService, serviceProviderService } \| { resolveServices }`, plus `{ routeGuards, maxResults?, baseUrl? }` | `maxResults` defaults to the service-provider config's `filter.maxResults`, then 200. Set `baseUrl` whenever the router is mounted under a prefix. |
+| `fromRequestContainer`      | function | `(ctx: ServerKitContext) => ScimServices`                                                                                     | A `resolveServices` taking the three services from `ctx.container`.                                                                                |
 
 Endpoints mounted: `GET|POST /Users`, `GET|PUT|PATCH|DELETE /Users/:id`, `POST /Users/.search`, the
 same six plus `.search` for `/Groups`, and `GET /Schemas`, `/Schemas/:id`, `/ResourceTypes`,
@@ -136,12 +136,12 @@ same six plus `.search` for `/Groups`, and `GET /Schemas`, `/Schemas/:id`, `/Res
 
 ### Fastify transport (`@maroonedsoftware/scim/fastify`)
 
-| Export                 | Kind     | Shape                                                                                                                          | Notes                                                                                                                                                                                   |
-| ---------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `scimRoutes`           | function | `(options: ScimRoutesOptions) => FastifyPluginAsync`                                                                           | Encapsulated plugin mounting the same endpoints as `createScimRouter`, with a scoped SCIM error handler, a scoped SCIM 404 (under a prefix), and `application/scim+json` body handling. |
-| `ScimRoutesOptions`    | type     | `{ userService, groupService, serviceProviderService } \| { resolveServices }`, plus `{ routeGuards?, maxResults?, baseUrl? }` | `routeGuards` are `preHandlerAsyncHookHandler`s. Same `maxResults` / `baseUrl` semantics as Koa.                                                                                        |
-| `fromRequestContainer` | function | `(request: FastifyRequest) => ScimServices`                                                                                    | A `resolveServices` taking the three services from `request.container`.                                                                                                                 |
-| `requireScimScope`     | function | `(scope: string) => preHandlerAsyncHookHandler`                                                                                | Reads `request.authenticationSession.claims.scimScopes`, else its delegated scopes, via `assertScimScope`. `*` grants everything.                                                       |
+| Export                 | Kind     | Shape                                                                                                                         | Notes                                                                                                                                                                                   |
+| ---------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scimRoutes`           | function | `(options: ScimRoutesOptions) => FastifyPluginAsync`                                                                          | Encapsulated plugin mounting the same endpoints as `createScimRouter`, with a scoped SCIM error handler, a scoped SCIM 404 (under a prefix), and `application/scim+json` body handling. |
+| `ScimRoutesOptions`    | type     | `{ userService, groupService, serviceProviderService } \| { resolveServices }`, plus `{ routeGuards, maxResults?, baseUrl? }` | `routeGuards` are `preHandlerAsyncHookHandler`s. Same `maxResults` / `baseUrl` semantics as Koa.                                                                                        |
+| `fromRequestContainer` | function | `(request: FastifyRequest) => ScimServices`                                                                                   | A `resolveServices` taking the three services from `request.container`.                                                                                                                 |
+| `requireScimScope`     | function | `(scope: string) => onRequestAsyncHookHandler`                                                                                | Reads `request.authenticationSession.claims.scimScopes`, else its delegated scopes, via `assertScimScope`. `*` grants everything.                                                       |
 
 ## Canonical usage
 
@@ -259,6 +259,11 @@ builder.setupPlugins().setupRoutes([
   reaches a production token.
 - **Missing or malformed `scimScopes` is a 403, not a 500.** A non-array value (a string, say) fails
   the `Array.isArray` check and denies, so a config mistake looks like a permissions problem.
+- **`routeGuards` is required, and an empty list throws.** An omitted option used to mount account
+  creation and deletion open to anyone. Pass `routeGuards: 'none'` only when a proxy or an outer
+  middleware authenticates the mountpoint.
+- **Fastify guards run before the body is parsed**, as `onRequest` hooks. A guard that reads
+  `request.body` sees `undefined`; put that check in the service.
 - **`routeGuards` applies to every route uniformly**, including the discovery endpoints. There is no
   per-route scope distinction built in — `requireScimScope('users:read')` in `routeGuards` also
   gates `/Groups` and `/ServiceProviderConfig`. For finer control, mount more than one router.

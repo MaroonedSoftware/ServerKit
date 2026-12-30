@@ -79,7 +79,7 @@ app.use(scimRouter.allowedMethods());
 
 ## Fastify
 
-`scimRoutes` takes the same options as `createScimRouter`, with `routeGuards` as Fastify `preHandler` hooks. Register it after the ServerKit plugin stack, under a prefix:
+`scimRoutes` takes the same options as `createScimRouter`, with `routeGuards` as Fastify `onRequest` hooks, so a refused request's body is never read. Register it after the ServerKit plugin stack, under a prefix:
 
 ```ts
 import { ServerKitServerBuilder } from '@maroonedsoftware/fastify';
@@ -112,6 +112,8 @@ The plugin is encapsulated, so what it installs applies only to the SCIM routes:
 ## Authentication
 
 This package does not validate bearer tokens itself. The transport reads the request's authentication session (`ctx.authenticationSession` from `authenticationMiddleware()` in `@maroonedsoftware/koa`, or `request.authenticationSession` from `authenticationPlugin()` in `@maroonedsoftware/fastify`) and its `requireScimScope(scope)` guard checks for SCIM scopes on `session.claims.scimScopes` via `assertScimScope`, or, when that claim is absent, on the session's delegated scopes (an `ApiKeyService` key's `scopes`, or an OAuth grant's), so a key issued to the IdP works as it is. You register an `AuthenticationSchemeHandler` in your app that turns IdP-issued bearer tokens into a session.
+
+`routeGuards` is required on both transports. The routes create and delete accounts, so leaving it out, or passing an empty list, throws when the routes are built. When something in front of the server authenticates the mountpoint, say so with `routeGuards: 'none'`.
 
 ## Request-scoped services
 
