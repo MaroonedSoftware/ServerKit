@@ -245,8 +245,10 @@ builder.setupPlugins().setupRoutes([
   User attributes, names are case-insensitive and stored in schema spelling, `"True"` / `"False"`
   become booleans where the schema says boolean, and `eq` / `ne` in a value path ignore case unless
   the attribute is `caseExact`. A custom extension's attributes are matched exactly as sent.
-- **A PATCH path has at most 10 dotted segments** after its schema URN. A longer one is a 400
-  `invalidPath`.
+- **A PATCH path has at most 10 dotted segments** after its schema URN, and at most 512 characters in
+  all, a value-path filter included. The length limit also covers each key of a pathless `value`. Past
+  either limit is a 400 `invalidPath`. To remove many members, send them as `value`, not as one long
+  `members[value eq … or …]` path.
 - **Request-scoped repositories need `resolveServices`.** Services handed in as instances are built
   once, when the routes are mounted, so their repositories cannot see a request's transaction or
   tenant. Pass `resolveServices` instead (`fromRequestContainer` resolves the three services from
