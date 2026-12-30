@@ -37,10 +37,10 @@ export type RecoveryAuditEvent =
   | AuditEvent<'recovery.channel.rejected', { challengeId: string; channel?: RecoveryChannel; reason: RecoveryRejectionReason }>
   /** A granted recovery action was carried out. The credential change itself. */
   | AuditEvent<'recovery.completed', { action: RecoveryActionKind }>
-  /** Sessions were revoked after a reset or a full recovery, with the count. */
+  /** Sessions were revoked after a reset, an MFA rebind, or a full recovery, with the count. */
   | AuditEvent<'recovery.sessions_revoked', { action: RecoveryActionKind; count: number }>
   /**
-   * A reset or full recovery finished without revoking prior sessions.
+   * A reset, MFA rebind, or full recovery finished without revoking prior sessions.
    *
    * Emitted when no `AuthenticationSessionService` was bound to the orchestrator,
    * which silently leaves every pre-recovery token working. The event is the only

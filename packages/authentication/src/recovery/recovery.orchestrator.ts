@@ -51,15 +51,18 @@ export interface RecoveryOrchestratorHooks {
   onUnlock?: (actorId: string) => Promise<void>;
   /** Called after a successful `fullRecovery` action to apply the caller-supplied identity proof. */
   onFullRecovery?: (input: { actorId: string; identityProof: unknown }) => Promise<void>;
-  /** Called when the orchestrator needs to bind a fresh MFA factor. The caller knows the factor setup format; the orchestrator hands off. */
+  /**
+   * Called when the orchestrator needs to bind a fresh MFA factor. The caller knows the factor setup format; the orchestrator hands off.
+   * Required to complete a `rebindMfaFactor` action: without it, that action fails with a 501.
+   */
   onRebindMfaFactor?: (input: { actorId: string; method: 'phone' | 'email' | 'authenticator' | 'fido'; methodId?: string }) => Promise<void>;
 }
 
 /**
  * Wraps {@link RecoveryOrchestratorHooks} for injection. Register a subclass
  * in your DI container to supply the actual hook implementations; the default
- * provider's `hooks` is empty so the orchestrator no-ops on the optional
- * fan-out points.
+ * provider's `hooks` is empty, so the orchestrator no-ops on `onUnlock` and
+ * `onFullRecovery` and refuses `rebindMfaFactor`, which only a hook can perform.
  */
 @Injectable()
 export class RecoveryOrchestratorHooksProvider {
@@ -92,8 +95,8 @@ export class RecoveryOrchestratorHooksProvider {
  *    `grantedActions`. The orchestrator dispatches to the relevant factor
  *    service (or hook) and redeems the recovery session.
  *
- * When an {@link AuthenticationSessionService} is supplied, `resetPassword` and
- * `fullRecovery` revoke the actor's existing authentication sessions (reason
+ * When an {@link AuthenticationSessionService} is supplied, `resetPassword`,
+ * `rebindMfaFactor`, and `fullRecovery` revoke the actor's existing authentication sessions (reason
  * `'recovery'`) so tokens minted before the recovery stop working. Construct the
  * orchestrator without one and that step is the caller's responsibility.
  */
@@ -110,7 +113,7 @@ export class RecoveryOrchestrator {
     private readonly hooksProvider: RecoveryOrchestratorHooksProvider = new RecoveryOrchestratorHooksProvider(),
     /**
      * Used to revoke the actor's existing authentication sessions after a
-     * `resetPassword` or `fullRecovery`. Optional so the orchestrator can still be
+     * `resetPassword`, `rebindMfaFactor`, or `fullRecovery`. Optional so the orchestrator can still be
      * constructed standalone; bind it in DI (as any app using sessions already does)
      * and the revocation happens by default.
      */
@@ -244,7 +247,7 @@ export class RecoveryOrchestrator {
     await this.assertAllowed(actor, input.reason, eligibleChannels);
 
     // Offer only what the policy will accept, so a client does not send a code that cannot be used.
-    if (actor && input.reason === 'full_recovery') {
+    if (actor) {
       const accepted: RecoveryEligibleChannel[] = [];
       for (const candidate of eligibleChannels) {
         const result = await this.checkPolicy(actor, input.reason, eligibleChannels, candidate.channel);
@@ -481,12 +484,13 @@ export class RecoveryOrchestrator {
    * recovery session. The session is single-use and is redeemed regardless of
    * action success.
    *
-   * A successful `resetPassword` or `fullRecovery` revokes the actor's existing
-   * authentication sessions when an {@link AuthenticationSessionService} was
+   * A successful `resetPassword`, `rebindMfaFactor`, or `fullRecovery` revokes the
+   * actor's existing authentication sessions when an {@link AuthenticationSessionService} was
    * supplied to the constructor; without one, the caller must do it.
    *
    * @throws HTTP 404 when the recovery session has expired or does not exist.
    * @throws HTTP 403 when the requested action is not in the session's `grantedActions`.
+   * @throws HTTP 501 for `rebindMfaFactor` when no `onRebindMfaFactor` hook is bound. The session is not spent.
    */
   async completeRecovery<K extends string = string>(recoverySessionToken: string, action: RecoveryAction): Promise<CompleteRecoveryResult<K>> {
     const session = await this.sessionService.peek(recoverySessionToken);
@@ -498,6 +502,15 @@ export class RecoveryOrchestrator {
     }
 
     const { actorId } = session.actor;
+    const { hooks } = this.hooksProvider;
+
+    // Only the application can bind a factor, so without the hook nothing would change
+    // and reporting success would hide that.
+    if (action.kind === 'rebindMfaFactor' && !hooks.onRebindMfaFactor) {
+      throw httpError(501)
+        .withDetails({ action: 'rebindMfaFactor is not supported' })
+        .withInternalDetails({ message: 'no onRebindMfaFactor hook is bound on RecoveryOrchestratorHooksProvider' });
+    }
 
     switch (action.kind) {
       case 'resetPassword': {
@@ -508,17 +521,18 @@ export class RecoveryOrchestrator {
       }
       case 'unlockAccount': {
         await this.passwordFactorService.clearRateLimit(actorId);
-        await this.hooksProvider.hooks.onUnlock?.(actorId);
+        await hooks.onUnlock?.(actorId);
         break;
       }
       case 'rebindMfaFactor': {
         // Factor mutation is application-specific — fan out to the consuming
         // app's hook. The orchestrator's job ends at authorising the rebind.
-        await this.hooksProvider.hooks.onRebindMfaFactor?.({ actorId, method: action.method, methodId: action.methodId });
+        await hooks.onRebindMfaFactor?.({ actorId, method: action.method, methodId: action.methodId });
+        await this.revokeExistingSessions(actorId, 'rebindMfaFactor');
         break;
       }
       case 'fullRecovery': {
-        await this.hooksProvider.hooks.onFullRecovery?.({ actorId, identityProof: action.identityProof });
+        await hooks.onFullRecovery?.({ actorId, identityProof: action.identityProof });
         await this.revokeExistingSessions(actorId, 'fullRecovery');
         break;
       }

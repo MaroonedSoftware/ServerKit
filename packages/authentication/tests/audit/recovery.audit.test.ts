@@ -151,6 +151,10 @@ describe('recovery verification', () => {
 describe('recovery completion', () => {
   const session = { actor: { kind: 'user', actorId: 'user-1' }, reason: 'password_reset', grantedActions: ['resetPassword'], expiresAt };
 
+  beforeEach(() => {
+    session.grantedActions = ['resetPassword'];
+  });
+
   const buildForCompletion = (authSessions?: AuthenticationSessionService) => {
     const orchestrator = build(authSessions);
     (orchestrator as unknown as { sessionService: RecoverySessionService }).sessionService = {
@@ -176,6 +180,16 @@ describe('recovery completion', () => {
     // The optional dependency silently no-ops today. This event is the only way
     // that misconfiguration is visible.
     expect(events[0]).toMatchObject({ type: 'recovery.sessions_not_revoked', data: { action: 'resetPassword' } });
+  });
+
+  it('does not record a completion for a rebind no hook performed', async () => {
+    session.grantedActions = ['rebindMfaFactor'];
+
+    await expect(buildForCompletion(undefined).completeRecovery('rs-1', { kind: 'rebindMfaFactor', method: 'fido' })).rejects.toMatchObject({
+      statusCode: 501,
+    });
+
+    expect(events).toEqual([]);
   });
 
   it('never records the new password', async () => {

@@ -453,12 +453,14 @@ checks belong to the app:
   completion runs at a time: a concurrent second call gets a 409, and the lock is released when a
   proof fails so a typo does not strand the challenge.
 - **`RecoveryOrchestrator` revokes sessions only when it was given the session service.**
-  `resetPassword` and `fullRecovery` call `revokeAllForSubject(actorId, 'recovery')` when an
+  `resetPassword`, `rebindMfaFactor`, and `fullRecovery` call `revokeAllForSubject(actorId, 'recovery')` when an
   `AuthenticationSessionService` was passed to the constructor (bind it in DI and this is the
   default). Construct the orchestrator without one and prior tokens keep working until the caller
   revokes them.
-- **Only a recovery code completes `full_recovery`.** The default `RecoveryAllowedPolicy` denies `email`
-  and `phone` for it with `full_recovery_requires_recovery_code`, unless `recoveryAdminApproved` is set.
+- **Only a recovery code completes `mfa_recovery` or `full_recovery`.** The default `RecoveryAllowedPolicy`
+  denies `email` and `phone` for them with `mfa_recovery_requires_recovery_code` or
+  `full_recovery_requires_recovery_code`, unless `recoveryAdminApproved` is set. An actor with no codes
+  left needs that approval: subclass the policy to set it from your support tooling.
   The orchestrator asks the policy again with `channel` when a channel is issued and when it is verified,
   so a policy that replaces the default must check `channel` too, or an inbox alone recovers an account.
 - **Bind an `AuditSink` for audit.** It covers the whole package, carries a common envelope, and
@@ -530,7 +532,8 @@ checks belong to the app:
   expect and it throws rather than returning a result.
 - **`RecoveryOrchestratorHooks` is unguarded, unlike audit.** A throw there aborts the recovery,
   deliberately: `onRebindMfaFactor` is where the application mutates the factor, so a failure to do
-  that work must not look like success. Do not model an observer on it.
+  that work must not look like success. Do not model an observer on it. For the same reason
+  `rebindMfaFactor` with no `onRebindMfaFactor` bound is a 501, and leaves the recovery session unspent.
 - **An audit sink failure is swallowed by default, but it is logged.** `AuditRecorder` catches, logs
   `AUDIT_SINK_FAILED_EVENT` at `error`, and lets the operation continue, so an audit store outage
   cannot become a login outage. Alert on that event or the outage is invisible. `AuditOptions.strict`

@@ -463,6 +463,35 @@ describe('RecoveryOrchestrator', () => {
       expect(onUnlock).toHaveBeenCalledWith(actor.actorId);
     });
 
+    const verifyMfaRecovery = async (setup: ReturnType<typeof makeOrchestrator>) => {
+      const { challengeId } = await setup.orchestrator.initiateRecovery({ actorId: actor.actorId, reason: 'mfa_recovery' });
+      await setup.orchestrator.issueChannelChallenge(challengeId, { channel: 'recoveryCode' });
+      return await setup.orchestrator.verifyChannel(challengeId, { channel: 'recoveryCode', code: 'ABCDE-FGHJK-MNPQR' });
+    };
+
+    it("rebindMfaFactor calls the hook, then revokes the actor's existing authentication sessions", async () => {
+      const onRebindMfaFactor = vi.fn();
+      const setup = makeOrchestrator({ hooks: { onRebindMfaFactor } });
+      const { recoverySessionToken } = await verifyMfaRecovery(setup);
+
+      await setup.orchestrator.completeRecovery(recoverySessionToken, { kind: 'rebindMfaFactor', method: 'phone', methodId: 'phone-2' });
+
+      expect(onRebindMfaFactor).toHaveBeenCalledWith({ actorId: actor.actorId, method: 'phone', methodId: 'phone-2' });
+      expect(setup.authenticationSessionService.revokeAllForSubject).toHaveBeenCalledWith(actor.actorId, 'recovery');
+    });
+
+    it('refuses rebindMfaFactor when no hook is bound, without spending the session', async () => {
+      const setup = makeOrchestrator();
+      const { recoverySessionToken } = await verifyMfaRecovery(setup);
+
+      await expect(
+        setup.orchestrator.completeRecovery(recoverySessionToken, { kind: 'rebindMfaFactor', method: 'authenticator' }),
+      ).rejects.toMatchObject({ statusCode: 501 });
+
+      expect(setup.authenticationSessionService.revokeAllForSubject).not.toHaveBeenCalled();
+      expect(await setup.sessionService.peek(recoverySessionToken)).not.toBeNull();
+    });
+
     it('throws 403 when the requested action is not in the granted list', async () => {
       const { setup, verified } = await verify('password_reset');
 
