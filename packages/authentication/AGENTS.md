@@ -597,6 +597,8 @@ checks belong to the app:
 - **A blank `userAgent` means absent, and that is load-bearing.** Both adapters set it to `''` when
   the header is missing — Koa's `ctx.get`, and the Fastify plugin explicitly — so
   `normaliseSessionDevice` drops it. Skip that and every session records an empty string.
+- **An empty audience list accepts nothing.** `expectedAudience: []` refuses every token, and
+  `AuthenticationSessionServiceOptions` throws on `[]` or a blank audience.
 - **An audience mismatch is refused before the cache is read.** It records `session.validation_failed`
   with `audience_mismatch`, attributed to the token's `sub`. The token was signed by this service, so
   a recurring one means a client is sending one resource's token to another.

@@ -1,5 +1,5 @@
 import { Injectable } from 'injectkit';
-import { unauthorizedError } from '@maroonedsoftware/errors';
+import { ServerkitError, unauthorizedError } from '@maroonedsoftware/errors';
 import { DateTime, Duration } from 'luxon';
 import { deepmergeCustom } from 'deepmerge-ts';
 import { normaliseSessionDevice } from './helpers.js';
@@ -115,7 +115,10 @@ export class AuthenticationSessionServiceOptions {
   constructor(
     /** The `iss` claim value to embed in issued JWTs (e.g. `"https://auth.example.com"`). */
     public readonly issuer: string,
-    /** The `aud` claim value(s) to embed in issued JWTs. */
+    /**
+     * The `aud` claim value(s) to embed in issued JWTs, and the ones a validation accepts by
+     * default. An empty list or a blank value throws.
+     */
     public readonly audience: string | string[],
     /**
      * Default session lifetime when no per-call expiration is provided, and the
@@ -147,7 +150,12 @@ export class AuthenticationSessionServiceOptions {
      * still invalidates every access token at once, whatever its `exp`.
      */
     public readonly accessTokenExpiresIn?: Duration,
-  ) {}
+  ) {
+    // `undefined` reaches here only from untyped callers, and keeps its old meaning.
+    if (audience !== undefined && (audience.length === 0 || (Array.isArray(audience) && audience.some(value => !value)))) {
+      throw new ServerkitError('AuthenticationSessionServiceOptions: audience must name at least one audience, and none may be blank');
+    }
+  }
 }
 
 /**
@@ -201,14 +209,15 @@ export class AuthenticationSessionService {
    *
    * With neither an `expectedAudience` nor a configured service audience there is
    * nothing to compare against and the check is skipped, which is how a service
-   * built without an audience has always behaved.
+   * built without an audience has always behaved. An empty list is not that: it
+   * accepts no audience, so it refuses every token.
    */
   private async assertAudience(
     payload: { aud?: string | string[]; sub?: string; sessionToken?: string },
     expectedAudience: string | string[] | undefined,
   ) {
     const expected = expectedAudience ?? this.options.audience;
-    if (expected === undefined || (Array.isArray(expected) && expected.length === 0)) return;
+    if (expected === undefined) return;
     if (audienceMatches(payload.aud, expected)) return;
 
     await this.auditValidationFailed('audience_mismatch', payload.sessionToken, payload.sub);
