@@ -170,7 +170,7 @@ const users = await parseAndValidateArray(
 
 A Zod schema that accepts a bigint string (e.g. `"100n"`) and transforms it to a native `bigint`. Use this instead of `z.bigint()` for JSON request/response schemas, since JSON cannot represent `bigint` natively.
 
-Works with the `bigIntReplacer` / `bigIntReviver` utilities from `@maroonedsoftware/utilities` for end-to-end bigint serialization.
+Pair it with `bigIntReplacer` from `@maroonedsoftware/utilities`, which writes the same format on the way out. Do not combine it with `bigIntReviver`: that converts the string before the schema sees it, and `zBigint()` rejects a value that is already a `bigint`.
 
 ```typescript
 const schema = z.object({ id: zBigint() });
@@ -178,7 +178,7 @@ const result = await schema.parseAsync({ id: '9007199254740993n' });
 // result.id === 9007199254740993n
 ```
 
-**Accepts:** strings matching `/^-?\d+n$/` (e.g. `"0n"`, `"123n"`, `"-42n"`).
+**Accepts:** strings matching `/^-?\d{1,1000}n$/` (e.g. `"0n"`, `"123n"`, `"-42n"`).
 
 **Rejects:** plain numbers, floats, bare number strings, non-string inputs.
 

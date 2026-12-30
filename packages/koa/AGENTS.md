@@ -104,19 +104,19 @@ and `RateLimiter` token are `servercore`'s and are re-exported here by name.
 | `ServerKitBodyParser`                  | class          | `parse(source: IncomingMessage \| { req })`                            | Re-exported from `servercore`; matches with `type-is`. |
 | `ServerKitBodySource`                  | type           | `IncomingMessage \| { req: IncomingMessage }`                          | A Koa ctx satisfies it.                                |
 | `defaultParserMappings`                | constant       | `Record<string, ServerKitParserMapping>`                               | Table below. Extend by spreading.                      |
-| `JsonParser` / `JsonParserOptions`     | class          | —                                                                      | Options carry the `bigIntReviver`.                     |
+| `JsonParser` / `JsonParserOptions`     | class          | —                                                                      | No reviver by default: `"100n"` stays a string.        |
 | `TextParser` / `TextParserOptions`     | class          | —                                                                      | —                                                      |
 | `FormParser` / `FormParserOptions`     | class          | —                                                                      | Uses `qs`.                                             |
 | `MultipartParser`                      | class          | —                                                                      | Wraps `@maroonedsoftware/multipart`.                   |
 | `BinaryParser` / `BinaryParserOptions` | class          | —                                                                      | —                                                      |
 
-| MIME subtype                                                                         | Parser                        |
-| ------------------------------------------------------------------------------------ | ----------------------------- |
-| `json`, `application/*+json`                                                         | `JsonParser` (bigint reviver) |
-| `urlencoded`                                                                         | `FormParser`                  |
-| `text`                                                                               | `TextParser`                  |
-| `multipart`                                                                          | `MultipartParser`             |
-| `application/octet-stream`, `application/pdf`, `application/zip`, `application/gzip` | `BinaryParser`                |
+| MIME subtype                                                                         | Parser            |
+| ------------------------------------------------------------------------------------ | ----------------- |
+| `json`, `application/*+json`                                                         | `JsonParser`      |
+| `urlencoded`                                                                         | `FormParser`      |
+| `text`                                                                               | `TextParser`      |
+| `multipart`                                                                          | `MultipartParser` |
+| `application/octet-stream`, `application/pdf`, `application/zip`, `application/gzip` | `BinaryParser`    |
 
 ### SSE
 

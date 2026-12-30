@@ -38,7 +38,7 @@ package.
 - **rateLimiterMiddleware** — Per-IP rate limiting via `rate-limiter-flexible` (429 when exceeded)
 - **authenticationMiddleware** — Resolves the `Authorization` header via `AuthenticationSchemeHandler` and populates `ctx.authenticationSession`; `anonymousPaths` whitelists public routes that skip the scheme handler entirely
 - **bodyParserMiddleware** — Parses JSON, form, text, multipart, or raw body by allowed content types
-- **defaultParserMappings** — Pre-built MIME-subtype-to-parser map (JSON with a bigint reviver, form, text, multipart, and binary types) for use with `bodyParserMiddleware` and `ServerKitServerBuilder`
+- **defaultParserMappings** — Pre-built MIME-subtype-to-parser map (JSON, form, text, multipart, and binary types) for use with `bodyParserMiddleware` and `ServerKitServerBuilder`
 - **requireSignature** — Router middleware that verifies a request HMAC signature against `ctx.rawBody`
 - **requirePolicy** — Router middleware that enforces a valid authentication session and a named policy (defaults to `auth.session.mfa.satisfied`); pluggable via `PolicyService`
 - **openSseStream** — Server-Sent Events transport: takes over the raw socket, heartbeats, tolerates backpressure, and drops a client only once it falls too far behind
@@ -340,19 +340,31 @@ await builder.setup(config, logger, modules, customMappings);
 
 The default mappings are:
 
-| MIME subtype               | Parser            | Options                                       |
-| -------------------------- | ----------------- | --------------------------------------------- |
-| `json`                     | `JsonParser`      | `JsonParserOptions` (with the bigint reviver) |
-| `application/*+json`       | `JsonParser`      | `JsonParserOptions` (with the bigint reviver) |
-| `urlencoded`               | `FormParser`      | `FormParserOptions`                           |
-| `text`                     | `TextParser`      | `TextParserOptions`                           |
-| `multipart`                | `MultipartParser` | —                                             |
-| `application/octet-stream` | `BinaryParser`    | —                                             |
-| `application/pdf`          | `BinaryParser`    | —                                             |
-| `application/zip`          | `BinaryParser`    | —                                             |
-| `application/gzip`         | `BinaryParser`    | —                                             |
+| MIME subtype               | Parser            | Options             |
+| -------------------------- | ----------------- | ------------------- |
+| `json`                     | `JsonParser`      | `JsonParserOptions` |
+| `application/*+json`       | `JsonParser`      | `JsonParserOptions` |
+| `urlencoded`               | `FormParser`      | `FormParserOptions` |
+| `text`                     | `TextParser`      | `TextParserOptions` |
+| `multipart`                | `MultipartParser` | —                   |
+| `application/octet-stream` | `BinaryParser`    | —                   |
+| `application/pdf`          | `BinaryParser`    | —                   |
+| `application/zip`          | `BinaryParser`    | —                   |
+| `application/gzip`         | `BinaryParser`    | —                   |
 
-The `json` mappings bind a `JsonParserOptions` instance whose `reviver` is `bigIntReviver`, so numeric-string bigints round-trip through JSON bodies out of the box.
+No reviver is set for JSON, so a bigint a client sends as `"100n"` arrives as that string. Validate the field with `zBigint()` from `@maroonedsoftware/zod`. To convert every such string in a body instead, pass `setup` a mapping that carries the reviver:
+
+```typescript
+import { bigIntReviver } from '@maroonedsoftware/utilities';
+
+const reviving = {
+  parser: JsonParser,
+  options: { id: JsonParserOptions, instance: Object.assign(new JsonParserOptions(), { reviver: bigIntReviver }) },
+};
+const parserMappings = { ...defaultParserMappings, json: reviving, 'application/*+json': reviving };
+
+await builder.setup(config, logger, modules, parserMappings);
+```
 
 ## API
 

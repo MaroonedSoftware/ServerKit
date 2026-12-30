@@ -4,7 +4,6 @@ import { JsonParser, JsonParserOptions } from './json.parser.js';
 import { MultipartParser } from './multipart.parser.js';
 import { ServerKitParser } from './serverkit.parser.js';
 import { TextParser, TextParserOptions } from './text.parser.js';
-import { bigIntReviver } from '@maroonedsoftware/utilities';
 import { BinaryParser } from './binary.parser.js';
 
 /**
@@ -24,9 +23,6 @@ export type ServerKitParserMapping = {
   };
 };
 
-/** Builds the default {@link JsonParserOptions} with the {@link bigIntReviver} wired in so numeric-string bigints round-trip. */
-const jsonParserOptions = (): JsonParserOptions => Object.assign(new JsonParserOptions(), { reviver: bigIntReviver });
-
 /**
  * Built-in MIME-subtype-to-parser mappings used by each adapter's body parsing:
  * koa's `bodyParserMiddleware`, fastify's `bodyParserPlugin`.
@@ -37,8 +33,8 @@ const jsonParserOptions = (): JsonParserOptions => Object.assign(new JsonParserO
  *
  * | MIME subtype                | Parser            | Options              |
  * | --------------------------- | ----------------- | -------------------- |
- * | `json`                      | {@link JsonParser}      | {@link JsonParserOptions} (bigint reviver) |
- * | `application/*+json`        | {@link JsonParser}      | {@link JsonParserOptions} (bigint reviver) |
+ * | `json`                      | {@link JsonParser}      | {@link JsonParserOptions} |
+ * | `application/*+json`        | {@link JsonParser}      | {@link JsonParserOptions} |
  * | `urlencoded`                | {@link FormParser}      | {@link FormParserOptions} |
  * | `text`                      | {@link TextParser}      | {@link TextParserOptions} |
  * | `multipart`                 | {@link MultipartParser} | —                    |
@@ -51,10 +47,14 @@ const jsonParserOptions = (): JsonParserOptions => Object.assign(new JsonParserO
  * ```typescript
  * const myMappings = { ...defaultParserMappings, csv: { parser: BinaryParser } };
  * ```
+ *
+ * JSON values are parsed as JSON has them: no reviver is set, so a string that looks like a
+ * serialised bigint (`"100n"`) stays a string. Validate one with `zBigint()` from
+ * `@maroonedsoftware/zod`, or register {@link JsonParserOptions} with a `reviver` to convert them all.
  */
 export const defaultParserMappings: Record<string, ServerKitParserMapping> = {
-  json: { parser: JsonParser, options: { id: JsonParserOptions, instance: jsonParserOptions() } },
-  'application/*+json': { parser: JsonParser, options: { id: JsonParserOptions, instance: jsonParserOptions() } },
+  json: { parser: JsonParser, options: { id: JsonParserOptions, instance: new JsonParserOptions() } },
+  'application/*+json': { parser: JsonParser, options: { id: JsonParserOptions, instance: new JsonParserOptions() } },
   urlencoded: { parser: FormParser, options: { id: FormParserOptions, instance: new FormParserOptions() } },
   text: { parser: TextParser, options: { id: TextParserOptions, instance: new TextParserOptions() } },
   multipart: { parser: MultipartParser },

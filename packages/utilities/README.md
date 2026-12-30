@@ -158,7 +158,7 @@ JSON.stringify({ id: 9007199254740993n }, bigIntReplacer);
 
 #### `bigIntReviver(_: string, value: unknown): unknown`
 
-A `JSON.parse` reviver that deserializes strings matching `/^-?\d+n$/` back to native `bigint` (e.g. `"123n"` → `123n`). Pair with `bigIntReplacer` to round-trip values through JSON.
+A `JSON.parse` reviver that deserializes strings of digits ending in `n` back to native `bigint` (e.g. `"123n"` → `123n`). A string with more than 1000 digits is left a string. It converts every matching string in the document, so use it on data you serialised yourself, not on request bodies. Pair with `bigIntReplacer` to round-trip values through JSON.
 
 ```typescript
 JSON.parse('{"id":"9007199254740993n"}', bigIntReviver);

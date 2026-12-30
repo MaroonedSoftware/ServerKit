@@ -161,8 +161,8 @@ export class UserRepository extends KyselyRepository<Database> {
 - **This is a compiler, not a plugin, on purpose.** `QueryExecutor.transformQuery` requires a plugin
   to return a node of the same kind it received, so no plugin can turn an update into a select.
   Do not try to "simplify" it into one.
-- **`INT8` columns become `bigint`**, which `JSON.stringify` throws on. Use `bigIntReplacer` /
-  `bigIntReviver` from `@maroonedsoftware/utilities`, and `zBigint()` from `@maroonedsoftware/zod`
+- **`INT8` columns become `bigint`**, which `JSON.stringify` throws on. Use `bigIntReplacer`
+  from `@maroonedsoftware/utilities` on the way out, and `zBigint()` from `@maroonedsoftware/zod`
   in request schemas.
 - **`KyselyErrorHandler` maps only `NoResultError`.** Postgres constraint violations pass straight
   through — use `@OnPostgresError()` from `@maroonedsoftware/errors` for those, or stack both

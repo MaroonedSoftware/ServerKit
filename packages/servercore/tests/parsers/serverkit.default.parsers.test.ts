@@ -6,7 +6,7 @@ import { TextParser } from '../../src/parsers/text.parser.js';
 import { MultipartParser } from '../../src/parsers/multipart.parser.js';
 import { BinaryParser } from '../../src/parsers/binary.parser.js';
 import { JsonParserOptions } from '../../src/parsers/json.parser.js';
-import { bigIntReviver } from '@maroonedsoftware/utilities';
+import { makeReq } from './helpers.js';
 
 describe('defaultParserMappings', () => {
   it('maps json to JsonParser', () => {
@@ -47,11 +47,13 @@ describe('defaultParserMappings', () => {
     expect(defaultParserMappings['application/pdf']?.options).toBeUndefined();
   });
 
-  it('binds a JsonParserOptions instance with the bigint reviver wired in', () => {
-    const options = defaultParserMappings['json']?.options?.instance;
-
+  it.each(['json', 'application/*+json'])('leaves strings as strings for %s, bigint-shaped ones included', async key => {
+    const options = defaultParserMappings[key]?.options?.instance as JsonParserOptions;
     expect(options).toBeInstanceOf(JsonParserOptions);
-    expect((options as JsonParserOptions).reviver).toBe(bigIntReviver);
+
+    const { parsed } = await new JsonParser(options).parse(makeReq('{"id":"100n"}', { 'content-type': 'application/json' }));
+
+    expect(parsed).toEqual({ id: '100n' });
   });
 
   it('contains exactly 9 entries', () => {

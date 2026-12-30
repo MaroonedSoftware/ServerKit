@@ -3,6 +3,12 @@ import { z } from 'zod';
 import { zBigint } from '../src/bigint.js';
 
 describe('zBigint', () => {
+  it('accepts 1000 digits and rejects more', async () => {
+    const longest = '9'.repeat(1000);
+    await expect(zBigint().parseAsync(`${longest}n`)).resolves.toBe(BigInt(longest));
+    await expect(zBigint().parseAsync(`${longest}9n`)).rejects.toThrow();
+  });
+
   it('should parse a positive bigint string', async () => {
     const result = await zBigint().parseAsync('100n');
     expect(result).toBe(100n);

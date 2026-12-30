@@ -16,7 +16,7 @@ an adapter for another framework, or a library that must work under either adapt
   and `ServerKitServerBuilderBase`, the abstract server builder that runs it with signal handling
   and bounded graceful shutdown. An adapter implements only `listen`.
 - **Body parsing**: `ServerKitBodyParser` dispatching by `Content-Type` to injectable parsers for
-  JSON (prototype-pollution safe, bigint reviver), URL-encoded forms, text, multipart, and binary,
+  JSON (prototype-pollution safe), URL-encoded forms, text, multipart, and binary,
   with `defaultParserMappings` and the per-route status contract in `assertBodyExpectation` /
   `parseRouteBody`.
 - **Error rendering**: `renderError` and `notFoundBody`, the single place that decides which error

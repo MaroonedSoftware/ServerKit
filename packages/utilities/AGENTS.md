@@ -46,12 +46,12 @@ externals used (by the avatar generators and `toDataUri`), so the package is Nod
 
 ### Root — encoding and JSON
 
-| Export           | Kind     | Shape                                                  | Notes                                                                                         |
-| ---------------- | -------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| `base32Encode`   | function | `(arr: Uint8Array, padding: boolean = true) => string` | Padding on by default.                                                                        |
-| `base32Decode`   | function | `(str: string) => Uint8Array`                          | Inverse of the above.                                                                         |
-| `bigIntReplacer` | function | `(_: string, value: unknown) => unknown`               | Pass as the `JSON.stringify` replacer to survive `bigint` values.                             |
-| `bigIntReviver`  | function | `(_: string, value: unknown) => unknown`               | Pass as the `JSON.parse` reviver. `@maroonedsoftware/koa` uses it in `defaultParserMappings`. |
+| Export           | Kind     | Shape                                                  | Notes                                                                                                 |
+| ---------------- | -------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
+| `base32Encode`   | function | `(arr: Uint8Array, padding: boolean = true) => string` | Padding on by default.                                                                                |
+| `base32Decode`   | function | `(str: string) => Uint8Array`                          | Inverse of the above.                                                                                 |
+| `bigIntReplacer` | function | `(_: string, value: unknown) => unknown`               | Pass as the `JSON.stringify` replacer to survive `bigint` values.                                     |
+| `bigIntReviver`  | function | `(_: string, value: unknown) => unknown`               | Pass as the `JSON.parse` reviver. Over 1000 digits stays a string. Not used by the HTTP body parsers. |
 
 ### Root — collections and strings
 
@@ -138,7 +138,8 @@ import '@maroonedsoftware/utilities/extensions';
 - Use the free functions `hasValue` / `isNullOrUndefinedOrWhitespace` for values that might be
   `null` or `undefined`. The prototype versions throw on a null receiver.
 - Pair `bigIntReplacer` and `bigIntReviver`. Serialising with the replacer and parsing without the
-  reviver gives you strings where you expected bigints, with no error.
+  reviver gives you strings where you expected bigints, with no error. Keep the reviver off request
+  bodies: it converts any matching string a client sends, in any field.
 - Avatars are seed-deterministic. Seed with a stable identifier (a user id), not with a display
   name or an email that can change.
 - Treat `isEmail` and `isPhoneE164` as shape checks for fast rejection, not as proof of

@@ -22,8 +22,19 @@ export const bigIntReplacer = (_: string, value: unknown): unknown => {
 };
 
 /**
- * A `JSON.parse` reviver that deserializes strings matching `/^-?\d+n$/` back to native `bigint`
- * (e.g. `"123n"` → `123n`).
+ * Longest run of digits {@link bigIntReviver} converts. Building a `bigint` takes time that grows
+ * faster than its length, so without a bound the text being parsed decides how long parsing takes.
+ */
+const MAX_BIGINT_DIGITS = 1000;
+
+const BIGINT_STRING = new RegExp(`^-?\\d{1,${MAX_BIGINT_DIGITS}}n$`);
+
+/**
+ * A `JSON.parse` reviver that deserializes strings of digits ending in `n` back to native `bigint`
+ * (e.g. `"123n"` → `123n`). A string with more than 1000 digits is left a string.
+ *
+ * It converts every matching string in the document, whatever field it is in, so use it on data you
+ * serialised yourself. For a request body, validate the fields that carry a bigint instead.
  *
  * Pair with {@link bigIntReplacer} to round-trip `bigint` values through JSON.
  *
@@ -38,7 +49,7 @@ export const bigIntReplacer = (_: string, value: unknown): unknown => {
  * ```
  */
 export const bigIntReviver = (_: string, value: unknown): unknown => {
-  if (typeof value === 'string' && /^-?\d+n$/.test(value)) {
+  if (typeof value === 'string' && BIGINT_STRING.test(value)) {
     return BigInt(value.slice(0, -1));
   }
   return value;
