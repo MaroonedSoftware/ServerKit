@@ -73,6 +73,8 @@ await builder.setup(config, logger, modules); // Logger, AppConfig, parsers, mod
 await builder.start(3000); // listen, start hooks, then the ready phase in the background
 ```
 
+A `start` hook that throws rejects `start()` and closes the server: it stops listening, runs the `shutdown` hooks, and exits with code 1. Catch the rejection so the close can finish, or pass `closeOnStartFailure: false` to leave the server listening and close it yourself. A shutdown that begins mid-boot skips the `start` hooks not yet run and waits for the one in flight.
+
 ### Rendering an error in a custom adapter
 
 ```typescript

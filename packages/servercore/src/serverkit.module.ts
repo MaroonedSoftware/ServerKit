@@ -71,6 +71,9 @@ export interface ServerKitModule<ConfigT extends AppConfig = AppConfig> {
    * @param signal - Aborts when shutdown begins. A signal is delivered here because a
    * shutdown signal received mid-boot tears the server down while `start` hooks are
    * still running; honour it to bail out rather than wire up a server that is closing.
+   * The `shutdown` hooks wait for this one, up to the shutdown grace period.
+   * @throws Whatever this throws rejects `builder.start()` and closes the server, unless
+   * `closeOnStartFailure` is `false`.
    */
   start?: (container: Container, signal: AbortSignal) => Promise<void>;
 

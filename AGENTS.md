@@ -241,7 +241,7 @@ await builder.start(3000);
 builder sets Luxon's default zone to UTC on construction. `setupMiddleware` (`setupPlugins` on
 Fastify) and `start` throw until `setup` has built the container. `start` resolves once the socket
 is bound and every `start` hook has run. Its optional second argument takes `shutdownGraceMs`,
-`shutdownBudgetMs`, and `gracefulCrash`.
+`shutdownBudgetMs`, `gracefulCrash`, and `closeOnStartFailure`.
 
 ### Module lifecycle
 
@@ -256,7 +256,8 @@ registration order so a module tears down before whatever it depends on.
 | `shutdown(container)`      | When the server closes, reverse  | Closing connections, flushing buffers                                      |
 
 `start` hooks are all awaited, so anything slow belongs in `ready` — work done in `start` delays
-boot for every module after it. A `ready` hook that throws is logged and does not block the rest,
+boot for every module after it. A `start` hook that throws closes the server, runs the `shutdown`
+hooks, and exits with code 1, unless `closeOnStartFailure` is `false`. A `ready` hook that throws is logged and does not block the rest,
 unless its module sets `readyRequired: true`, in which case the failure closes the server and it
 exits with code 1. Both receive an `AbortSignal` that fires when shutdown begins; honour it
 cooperatively (pass it to `fetch`, timers, and long loops) so a shutdown received mid-boot can

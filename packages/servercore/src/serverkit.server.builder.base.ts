@@ -41,10 +41,17 @@ export interface ServerKitStartOptions {
    * Off by default, because an app may have its own handlers.
    */
   gracefulCrash?: boolean;
+  /**
+   * What a `start` hook that throws does to the server. By default (`true`) it is closed the way a
+   * `SIGTERM` closes it, `shutdown` hooks included, and the process exits with code 1: a server whose
+   * wiring is half done must not take requests. Set `false` to leave it listening and handle the
+   * rejection of {@link ServerKitServerBuilderBase.start} yourself.
+   */
+  closeOnStartFailure?: boolean;
 }
 
 /** What took a server down through {@link ServerKitServerBuilderBase.crash}. */
-export type ServerKitCrashKind = 'uncaughtException' | 'unhandledRejection' | 'requiredReadyFailed';
+export type ServerKitCrashKind = 'uncaughtException' | 'unhandledRejection' | 'startFailed' | 'requiredReadyFailed';
 
 /**
  * The framework-neutral server lifecycle every ServerKit adapter runs: dependency registration,
@@ -80,7 +87,10 @@ export abstract class ServerKitServerBuilderBase {
   /** True while {@link runReady} is mid-flight, so {@link shutdown} knows whether to wait for it. */
   private readyRunning = false;
 
-  /** Grace period for both the socket drain and the ready-phase wait; set by {@link start}. */
+  /** Settles once the `start` hooks have stopped running; set only while they are, for {@link shutdown}. */
+  private startPhase: Promise<void> | undefined;
+
+  /** Grace period for the socket drain and the wait for `start` and `ready` hooks; set by {@link start}. */
   private shutdownGraceMs = DEFAULT_SHUTDOWN_GRACE_MS;
 
   /** The limit on the whole shutdown; set by {@link start}. */
@@ -203,8 +213,14 @@ export abstract class ServerKitServerBuilderBase {
    *
    * Binds the socket via {@link listen}, wires the `close` event to {@link shutdown} and the
    * `SIGINT`/`SIGTERM` handlers to {@link gracefulClose}, then awaits every module's optional
-   * `start` hook in registration order. A `start` hook that throws rejects this method: boot
-   * failed, and the server is left listening for the caller to close.
+   * `start` hook in registration order. A `start` hook that throws rejects this method, logs the
+   * error, and closes the server, unless `closeOnStartFailure` is `false`. The close is already
+   * running when the rejection reaches the caller and ends in `process.exit()` with code 1, so catch
+   * the rejection: left unhandled, it makes Node exit before the `shutdown` hooks have run.
+   *
+   * When shutdown begins while the hooks are running (a `SIGTERM` mid-boot), the ones not yet
+   * started are skipped, a rejection from the one in flight is logged, and this method resolves
+   * with the closing server.
    *
    * Once the server reports ready, the `ready` phase is kicked off without being awaited, so
    * background work never delays boot or this method's return; see {@link runReady} and
@@ -246,16 +262,46 @@ export abstract class ServerKitServerBuilderBase {
         .on('unhandledRejection', reason => this.crash('unhandledRejection', reason));
     }
 
-    for (const module of this.modules) {
-      if (module.start) {
-        this.logger.info(`Starting ${module.name}`);
-        await module.start(this.container, this.lifecycle.signal);
-      }
+    const hooks = this.runStart();
+    this.startPhase = hooks.then(
+      () => undefined,
+      () => undefined,
+    );
+    try {
+      await hooks;
+    } catch (err) {
+      if (options.closeOnStartFailure !== false) this.crash('startFailed', err);
+      throw err;
+    } finally {
+      this.startPhase = undefined;
     }
-    this.logger.info(`Server is running on port ${port}`);
+
+    if (!this.lifecycle.signal.aborted) {
+      this.logger.info(`Server is running on port ${port}`);
+    }
+    // Also when shutting down: it runs no hook then, but it is what resolves `whenReady`.
     void this.runReady();
 
     return serverInstance;
+  }
+
+  /**
+   * Runs each module's `start` hook in registration order, stopping once shutdown has begun. A hook
+   * that rejects after that was most likely told to by the signal, so it is logged, not thrown.
+   */
+  private async runStart(): Promise<void> {
+    for (const module of this.modules) {
+      if (this.lifecycle.signal.aborted) return;
+      if (!module.start) continue;
+
+      this.logger.info(`Starting ${module.name}`);
+      try {
+        await module.start(this.container, this.lifecycle.signal);
+      } catch (err) {
+        if (!this.lifecycle.signal.aborted) throw err;
+        this.onErrorListener(err);
+      }
+    }
   }
 
   /**
@@ -370,16 +416,20 @@ export abstract class ServerKitServerBuilderBase {
   }
 
   /**
-   * Gives an in-flight `ready` hook a bounded window to unwind before the `shutdown` hooks run.
+   * Gives an in-flight `start` or `ready` hook a bounded window to unwind before the `shutdown`
+   * hooks run.
    *
    * Aborting the lifecycle signal only helps hooks that honour it, and tearing a service down
-   * while its own `ready` hook is still mid-flight races start-up against shutdown. So shutdown
-   * waits here — but never indefinitely: a hook that ignores the signal is abandoned once the
-   * grace period elapses, and shutdown proceeds. Returns immediately when the ready phase is not
-   * running, which is the common case (no `ready` hooks, or boot already finished).
+   * while its own hook is still mid-flight races start-up against shutdown. So shutdown waits
+   * here, but never indefinitely: a hook that ignores the signal is abandoned once the grace
+   * period elapses, and shutdown proceeds. Returns immediately when neither phase is running,
+   * which is the common case. The two never run at once, and no `ready` hook runs after a `start`
+   * phase that was interrupted, so there is at most one wait.
    */
-  private async awaitReadyPhase(): Promise<void> {
-    if (!this.readyRunning) return;
+  private async awaitBootPhases(): Promise<void> {
+    const running = this.startPhase ?? (this.readyRunning ? this.readyPromise : undefined);
+    if (!running) return;
+    const phase = this.startPhase ? 'Start' : 'Ready';
 
     const abandoned = Symbol('abandoned');
     const waitMs = Math.min(this.shutdownGraceMs, this.budgetRemainingMs() ?? this.shutdownGraceMs);
@@ -387,8 +437,8 @@ export abstract class ServerKitServerBuilderBase {
       setTimeout(() => resolve(abandoned), waitMs).unref();
     });
 
-    if ((await Promise.race([this.readyPromise, deadline])) === abandoned) {
-      this.logger.warn(`Ready phase did not unwind within ${waitMs}ms; shutting down anyway`);
+    if ((await Promise.race([running, deadline])) === abandoned) {
+      this.logger.warn(`${phase} phase did not unwind within ${waitMs}ms; shutting down anyway`);
       // Don't wait again on a subsequent shutdown: we have already given up on this hook.
       this.readyRunning = false;
     }
@@ -445,10 +495,9 @@ export abstract class ServerKitServerBuilderBase {
    * `process.exit()` once all hooks complete.
    *
    * Aborts the lifecycle signal (if a signal handler has not already done so via
-   * {@link gracefulClose}), which halts the `ready` phase: any module whose `ready` hook has not
-   * started is skipped, and one already in flight is asked to unwind. {@link awaitReadyPhase}
-   * then waits a bounded period for it, so a service is not torn down while its own `ready` hook
-   * is still running. Idempotent — a second call (e.g. an explicit call followed by the socket's
+   * {@link gracefulClose}), which halts the `start` and `ready` phases: any hook not yet started
+   * is skipped, and one already in flight is asked to unwind. {@link awaitBootPhases} then waits a
+   * bounded period for it, so a service is not torn down while its own hook is still running. Idempotent — a second call (e.g. an explicit call followed by the socket's
    * `close` event) is a no-op rather than a second pass over the hooks.
    *
    * @throws {ServerkitError} If called before {@link setup} has built the container.
@@ -462,7 +511,7 @@ export abstract class ServerKitServerBuilderBase {
 
     this.beginShutdown();
     this.logger.info('Server closing');
-    await this.awaitReadyPhase();
+    await this.awaitBootPhases();
 
     // Copy before reversing: `Array.prototype.reverse` mutates in place, and `this.modules`
     // is the registration order every other phase reads.

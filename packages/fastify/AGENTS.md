@@ -234,8 +234,8 @@ follow the snippets here rather than translating the Koa skills, which describe 
   only when it matches. With no `origin` the header is a literal `*`.
 - **`host` defaults to `'::'`**, not Fastify's `localhost`. On a host without IPv6 pass
   `{ host: '0.0.0.0' }`.
-- **`start()` resolves after the `start` hooks** and rejects if one throws, leaving the server
-  listening for the caller to close.
+- **`start()` resolves after the `start` hooks** and rejects if one throws, closing the server
+  and exiting with code 1. `closeOnStartFailure: false` leaves it listening.
 - **The default stack resolves `AuthenticationSchemeHandler` on every non-anonymous request.**
   A server built with `setupPlugins()` and no scheme handler registered answers 500. Register
   one, or list the route under `anonymousPaths`.
