@@ -32,9 +32,9 @@ pnpm add @maroonedsoftware/authentication
 ```
 
 Everything is a hard dependency — there are no optional peers. Internal: `cache`, `encryption`,
-`errors`, `logger`, `policies`, `utilities`. External: `@node-rs/argon2`, `@zxcvbn-ts/*`, `arctic`,
+`errors`, `logger`, `policies`, `utilities`. External: `@node-rs/argon2`, `@zxcvbn-ts/*`,
 `deepmerge-ts`, `fido2-lib`, `injectkit`, `jsonwebtoken`, `luxon`, `openid-client`, `qrcode`,
-`rate-limiter-flexible`, `zxcvbn-ts`.
+`rate-limiter-flexible`.
 
 ## Position in the graph
 
@@ -176,15 +176,15 @@ say), so the two cannot drift. The other eleven are spelled as literals.
 
 ### Orchestrators
 
-| Export                                                                                                                      | Kind              | Shape                                                                                                                                                                                                                                                                                                                                                                          | Notes                                 |
-| --------------------------------------------------------------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------- |
-| `MfaOrchestrator`                                                                                                           | class             | `issueOrChallenge`, `issueFactorChallenge`, `completeMfa`                                                                                                                                                                                                                                                                                                                      | Consults `auth.session.mfa.required`. |
-| `MfaChallengeService` / `MfaChallengeServiceOptions`                                                                        | class             | Stashes and redeems challenges; `lockForCompletion` / `releaseCompletionLock` bound one in-flight completion                                                                                                                                                                                                                                                                   | Challenges are single-use.            |
-| MFA types                                                                                                                   | —                 | `MfaChallengePayload`, `MfaEligibleFactor`, `IssueOrChallengeResult`, `CompleteMfaResult`, `FactorChallengeStartRequest`, `FactorChallengeStartResponse`, `FactorChallengeProof`, `TargetActor`                                                                                                                                                                                | —                                     |
-| `RecoveryOrchestrator`                                                                                                      | class             | `initiateRecovery`, `issueChannelChallenge`, `verifyChannel`, `completeRecovery`                                                                                                                                                                                                                                                                                               | Consults `auth.recovery.allowed`.     |
-| `RecoveryChallengeService` / `RecoveryChallengeServiceOptions` / `RecoverySessionService` / `RecoverySessionServiceOptions` | class             | —                                                                                                                                                                                                                                                                                                                                                                              | —                                     |
-| `RecoveryOrchestratorHooks` / `RecoveryOrchestratorHooksProvider`                                                           | interface / class | —                                                                                                                                                                                                                                                                                                                                                                              | —                                     |
-| Recovery types                                                                                                              | —                 | `RecoveryReason`, `RecoveryChannel`, `RecoveryAction`, `RecoveryActionKind`, `RecoveryIdentifier`, `RecoveryProof`, `RecoveryEligibleChannel`, `InitiateRecoveryInput`, `InitiateRecoveryResult`, `VerifyChannelResult`, `CompleteRecoveryResult`, `RecoverySessionPayload`, `RecoveryChallengePayload`, `RecoveryChannelChallengeRequest`, `RecoveryChannelChallengeResponse` | —                                     |
+| Export                                                                                                                      | Kind              | Shape                                                                                                                                                                                                                                                                                                                                                                                                      | Notes                                 |
+| --------------------------------------------------------------------------------------------------------------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| `MfaOrchestrator`                                                                                                           | class             | `issueOrChallenge`, `issueFactorChallenge`, `completeMfa`                                                                                                                                                                                                                                                                                                                                                  | Consults `auth.session.mfa.required`. |
+| `MfaChallengeService` / `MfaChallengeServiceOptions`                                                                        | class             | Stashes and redeems challenges; `lockForCompletion` / `releaseCompletionLock` bound one in-flight completion                                                                                                                                                                                                                                                                                               | Challenges are single-use.            |
+| MFA types                                                                                                                   | —                 | `MfaChallengePayload`, `MfaEligibleFactor`, `IssueOrChallengeResult`, `CompleteMfaResult`, `FactorChallengeStartRequest`, `FactorChallengeStartResponse`, `FactorChallengeProof`, `TargetActor`                                                                                                                                                                                                            | —                                     |
+| `RecoveryOrchestrator`                                                                                                      | class             | `initiateRecovery`, `issueChannelChallenge`, `verifyChannel`, `completeRecovery`                                                                                                                                                                                                                                                                                                                           | Consults `auth.recovery.allowed`.     |
+| `RecoveryChallengeService` / `RecoveryChallengeServiceOptions` / `RecoverySessionService` / `RecoverySessionServiceOptions` | class             | —                                                                                                                                                                                                                                                                                                                                                                                                          | —                                     |
+| `RecoveryOrchestratorHooks` / `RecoveryOrchestratorHooksProvider`                                                           | interface / class | —                                                                                                                                                                                                                                                                                                                                                                                                          | —                                     |
+| Recovery types                                                                                                              | —                 | `RecoveryReason`, `RecoveryChannel`, `RecoveryAction`, `RecoveryActionKind`, `RecoveryIdentifier`, `RecoveryProof`, `RecoveryEligibleChannel`, `InitiateRecoveryInput`, `InitiateRecoveryResult`, `VerifyChannelResult`, `CompleteRecoveryResult`, `RecoverySessionPayload`, `RecoveryChallengePayload`, `RecoveryChallengeChannel`, `RecoveryChannelChallengeRequest`, `RecoveryChannelChallengeResponse` | —                                     |
 
 ### Support verification
 
@@ -456,7 +456,7 @@ checks belong to the app:
   completion runs at a time: a concurrent second call gets a 409, and the lock is released when a
   proof fails so a typo does not strand the challenge.
 - **`RecoveryOrchestrator` revokes sessions only when it was given the session service.**
-  `resetPassword` and `fullRecovery` call `revokeAllForSubject(actorId, 'recovery')` when an
+  `resetPassword`, `rebindMfaFactor`, and `fullRecovery` call `revokeAllForSubject(actorId, 'recovery')` when an
   `AuthenticationSessionService` was passed to the constructor (bind it in DI and this is the
   default). Construct the orchestrator without one and prior tokens keep working until the caller
   revokes them.
@@ -465,8 +465,15 @@ checks belong to the app:
   when an `AuthenticationSessionService` is bound. On a self-service route pass
   `{ keepSessionToken: session.sessionToken }` as the last argument. `{ revokeSessions: false }` opts
   out. `password.sessions_not_revoked` means no session service was bound: alert on it.
-- **Only a recovery code completes `full_recovery`.** The default `RecoveryAllowedPolicy` denies `email`
-  and `phone` for it with `full_recovery_requires_recovery_code`, unless `recoveryAdminApproved` is set.
+- **A recovery session performs one action.** The `grantedActions` of a `full_recovery` session are
+  alternatives, so do everything a full recovery needs in `onFullRecovery`, not in a second
+  `completeRecovery`, which is a 404. The session is redeemed before the action and put back, for its
+  remaining time, when the action throws, so a hook may run again after a failure: make hooks safe to
+  repeat.
+- **Only a recovery code completes `mfa_recovery` or `full_recovery`.** The default `RecoveryAllowedPolicy`
+  denies `email` and `phone` for them with `mfa_recovery_requires_recovery_code` or
+  `full_recovery_requires_recovery_code`, unless `recoveryAdminApproved` is set. An actor with no codes
+  left needs that approval: subclass the policy to set it from your support tooling.
   The orchestrator asks the policy again with `channel` when a channel is issued and when it is verified,
   so a policy that replaces the default must check `channel` too, or an inbox alone recovers an account.
 - **Bind an `AuditSink` for audit.** It covers the whole package, carries a common envelope, and
@@ -538,7 +545,8 @@ checks belong to the app:
   expect and it throws rather than returning a result.
 - **`RecoveryOrchestratorHooks` is unguarded, unlike audit.** A throw there aborts the recovery,
   deliberately: `onRebindMfaFactor` is where the application mutates the factor, so a failure to do
-  that work must not look like success. Do not model an observer on it.
+  that work must not look like success. Do not model an observer on it. For the same reason
+  `rebindMfaFactor` with no `onRebindMfaFactor` bound is a 501, and leaves the recovery session unspent.
 - **An audit sink failure is swallowed by default, but it is logged.** `AuditRecorder` catches, logs
   `AUDIT_SINK_FAILED_EVENT` at `error`, and lets the operation continue, so an audit store outage
   cannot become a login outage. Alert on that event or the outage is invisible. `AuditOptions.strict`
@@ -555,7 +563,8 @@ checks belong to the app:
   hides the burst in the counts.
 - **`recovery.initiated` with no `actorId` is a probe.** The package deliberately issues a challenge
   for an unknown identifier so a caller cannot enumerate accounts, so an event with no actor means
-  someone testing addresses. Alert on the rate.
+  someone testing addresses. Alert on the rate. `eligibleChannelCount` is 0 for every decoy, including
+  one for a known actor the policy refused.
 - **`recovery.channel.rejected` with `sub_challenge_mismatch` is an attack, not a user error.** It
   means a proof issued against one account was presented on another account's challenge. Same for
   `mfa.failed` with `post_verification_mismatch`, which is a defence-in-depth trip.
@@ -667,10 +676,17 @@ checks belong to the app:
   downtime.
 - **`FactorRepository.findFactor` is optional.** A service path that needs global lookup against a
   repository that did not implement it fails at runtime, not at compile time.
-- **Recovery deliberately cannot be used to probe for account existence.** An unknown identifier
-  still returns a challenge, with an empty `eligibleChannels` list. Do not "fix" that by returning
-  a 404. For the same reason `eligibleChannels[].label` is masked via `maskEmail` / `maskPhone`;
-  the unmasked recipient is only returned by `issueChannelChallenge`.
+- **Recovery deliberately cannot be used to probe for account existence.** Started from an
+  `identifier`, every step answers a known and an unknown one alike: one channel mirroring the
+  identifier under a random `methodId` (plus `recoveryCode` for `mfa_recovery` / `full_recovery`), a
+  stand-in `challengeId`, and one 400 `{ code: 'not accepted' }` for any refused proof, a 429 from the
+  factor service included. An identifier that cannot recover an account gets a decoy challenge. Do not
+  "fix" that by returning a 404.
+- **`alreadyIssued` and `decoy` from `issueChannelChallenge` are for the server.** Both are true for a
+  decoy: deliver nothing, and never forward them, the recipient, or the code to the client.
+- **`initiateRecovery({ actorId })` without an `identifier` lists every email and phone factor**, masked.
+  Use it only for a caller known to be the actor. For phone recovery, resolve the actor yourself and
+  pass `identifier` and `actorId` together, or the `identifier` alone when nobody has the number.
 - **`verifyChannel` binds the proof to the parent challenge.** Email and phone proofs must carry
   the `channelChallengeId` stitched on by `issueChannelChallenge`, and the verified factor must be
   on the challenge's eligible list. Without both, a sub-challenge issued against the caller's own

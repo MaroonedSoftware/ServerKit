@@ -352,7 +352,7 @@ In stateful mode a session belongs to the authentication subject that opened it:
 
 At `maxSessions` a new session replaces the longest-idle session of whichever subject holds the most, so a caller opening sessions in a loop closes its own rather than other people's. If the sessions it could replace are all in use, the `initialize` is answered 503. An open SSE stream counts as in use, so set `maxSessions` above the number of clients you expect to be connected at once.
 
-Start stateless; it covers request/response tool servers and scales horizontally. Switch to stateful when you need streaming or server-initiated messages. For multi-node stateful deployments, front `McpSessionRegistry` with sticky routing or externalize session/event state (the SDK's `eventStore`, backed by the optional [`@maroonedsoftware/cache`](../cache) peer).
+Start stateless; it covers request/response tool servers and scales horizontally. Switch to stateful when you need streaming or server-initiated messages. For multi-node stateful deployments, front `McpSessionRegistry` with sticky routing or externalize session/event state (the SDK's `eventStore`, which you implement, for example over [`@maroonedsoftware/cache`](../cache)).
 
 ## Host and Origin checks
 

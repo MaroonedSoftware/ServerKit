@@ -41,7 +41,8 @@
   "scripts": {
     "build": "tsup src/index.ts --format esm --sourcemap && tsc --emitDeclarationOnly --declaration",
     "build:ci": "eslint --max-warnings=0 && pnpm run build",
-    "lint": "eslint --fix",
+    "lint": "eslint --max-warnings=0",
+    "lint:fix": "eslint --fix",
     "format": "prettier --write .",
     "test": "vitest run",
     "test:ci": "vitest run --coverage"
@@ -51,23 +52,14 @@
     "@maroonedsoftware/errors": "workspace:*",
     "@maroonedsoftware/logger": "workspace:*",
     "@maroonedsoftware/policies": "workspace:*",
-    "@modelcontextprotocol/sdk": "^1.32.0",
-    "injectkit": "^1.7.1",
-    "luxon": "^3.7.2"
+    "@modelcontextprotocol/sdk": "catalog:",
+    "injectkit": "catalog:",
+    "luxon": "catalog:"
   },
   "devDependencies": {
-    "@maroonedsoftware/cache": "workspace:*",
     "@repo/config-eslint": "workspace:*",
     "@repo/config-typescript": "workspace:*",
-    "@types/luxon": "^3.7.5"
-  },
-  "peerDependencies": {
-    "@maroonedsoftware/cache": "workspace:*"
-  },
-  "peerDependenciesMeta": {
-    "@maroonedsoftware/cache": {
-      "optional": true
-    }
+    "@types/luxon": "catalog:"
   },
   "engines": {
     "node": ">=22"

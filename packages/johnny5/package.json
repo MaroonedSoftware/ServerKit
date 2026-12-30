@@ -72,7 +72,8 @@
     "./keyring": {
       "types": "./dist/integrations/keyring/index.d.ts",
       "import": "./dist/integrations/keyring/index.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "license": "MIT",
   "files": [
@@ -83,7 +84,8 @@
     "build": "tsup",
     "build:ci": "eslint --max-warnings=0 && pnpm run build",
     "dev": "tsup --watch",
-    "lint": "eslint --fix",
+    "lint": "eslint --max-warnings=0",
+    "lint:fix": "eslint --fix",
     "format": "prettier --write .",
     "test": "vitest run",
     "test:ci": "vitest run --coverage"
@@ -94,8 +96,8 @@
     "@maroonedsoftware/logger": "workspace:*",
     "commander": "^15.0.0",
     "execa": "^10.0.1",
-    "injectkit": "^1.7.1",
-    "luxon": "^3.7.2"
+    "injectkit": "catalog:",
+    "luxon": "catalog:"
   },
   "peerDependencies": {
     "@maroonedsoftware/permissions": "workspace:*",
@@ -103,9 +105,9 @@
     "@maroonedsoftware/servercore": "workspace:*",
     "@napi-rs/keyring": "^1.1.6",
     "@swc-node/register": "^1.11.1",
-    "ioredis": "^5.10.0",
-    "kysely": "^0.28.0",
-    "pg": "^8.20.0"
+    "ioredis": "catalog:peers",
+    "kysely": "catalog:peers",
+    "pg": "catalog:peers"
   },
   "peerDependenciesMeta": {
     "@maroonedsoftware/permissions": {
@@ -140,13 +142,13 @@
     "@napi-rs/keyring": "^1.3.0",
     "@repo/config-eslint": "workspace:*",
     "@repo/config-typescript": "workspace:*",
-    "@types/luxon": "^3.7.5",
-    "@types/pg": "^8.23.1",
-    "ioredis": "^6.0.0",
-    "kysely": "^0.29.5",
-    "pg": "^8.23.0",
-    "tsup": "^8.5.1",
-    "vitest": "^4.1.12"
+    "@types/luxon": "catalog:",
+    "@types/pg": "catalog:",
+    "ioredis": "catalog:",
+    "kysely": "catalog:",
+    "pg": "catalog:",
+    "tsup": "catalog:",
+    "vitest": "catalog:"
   },
   "engines": {
     "node": ">=22"

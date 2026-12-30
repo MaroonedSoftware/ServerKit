@@ -403,6 +403,7 @@ pnpm install    # Install dependencies
 pnpm build      # Build all packages
 pnpm test       # Run tests
 pnpm lint       # Lint
+pnpm lint:fix   # Lint and fix
 pnpm format     # Format
 ```
 

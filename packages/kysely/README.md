@@ -290,8 +290,8 @@ Kysely plugin that sends Luxon `DateTime` query parameters as ISO strings. `pg` 
 
 ## Dependencies
 
-- `kysely` ^0.28.16 — Type-safe SQL query builder
-- `pg` ^8.20.0 — PostgreSQL driver
+- `kysely` ^0.29.5 — Type-safe SQL query builder
+- `pg` ^8.23.0 — PostgreSQL driver
 - `luxon` ^3.7.2 — Used by `KyselyPgTypeOverrides` for `DateTime` and `Interval` parsing
 - `injectkit` ^1.2.0 — Dependency injection (`@Injectable()`)
 - `reflect-metadata` — Required by InjectKit for decorator metadata (install separately)

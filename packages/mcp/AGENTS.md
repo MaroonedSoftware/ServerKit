@@ -24,12 +24,11 @@ pnpm add @maroonedsoftware/mcp @modelcontextprotocol/sdk
 
 Runtime dependencies: `@maroonedsoftware/authentication`, `@maroonedsoftware/errors`,
 `@maroonedsoftware/logger`, `@maroonedsoftware/policies`, `@modelcontextprotocol/sdk`,
-`injectkit`, `luxon`. Optional peer: `@maroonedsoftware/cache` (for externalising session/event state in
-stateful mode).
+`injectkit`, `luxon`.
 
 ## Position in the graph
 
-- **Depends on:** `authentication`, `errors`, `logger`, `policies`. `cache` is an **optional** peer.
+- **Depends on:** `authentication`, `errors`, `logger`, `policies`.
 - **Depended on by:** nothing internal. It is a leaf that applications wire up directly.
 - **Subpath exports:** none. `exports` maps only `.` and `./package.json`.
 
@@ -403,8 +402,8 @@ app.post('/mcp', { config: { body: ['application/json'] }, onRequest: [requirePo
   accepts the credential.
 - **Stateful mode requires session affinity.** `McpSessionRegistry` is an in-memory `Map`, so a
   session lives in one process. Behind a load balancer you need sticky routing, or externalised
-  session/event state (the SDK's `eventStore`, backed by the optional `@maroonedsoftware/cache`
-  peer). Nothing enforces this.
+  session/event state (the SDK's `eventStore`, which you implement, for example over
+  `@maroonedsoftware/cache`). Nothing enforces this.
 - **`dispatchStateful` in stateless mode only logs a warning** and proceeds. It does not throw, so a
   mis-wired route degrades quietly.
 - **`Server` is `@deprecated` in favour of `McpServer`, and staying on it is deliberate.** The SDK's
@@ -579,6 +578,5 @@ Invariants a change must not break:
   token without tripping `timingSafeEqual`.
 - Adding stateful mode was additive and must stay that way — the stateless path shares the same
   factory, handler maps, request context, and auth.
-- `@maroonedsoftware/cache` stays an optional peer; nothing in `src/` may import it unconditionally.
 
 User-visible changes need a changeset in `.changeset/`.

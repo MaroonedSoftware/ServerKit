@@ -36,6 +36,14 @@ export interface RecoveryEligibleChannel {
   label?: string;
 }
 
+/** A {@link RecoveryEligibleChannel} as cached on a challenge, with what must not leave the server. */
+export interface RecoveryChallengeChannel extends RecoveryEligibleChannel {
+  /** The factor behind the channel, when `methodId` is a stand-in for it. */
+  factorId?: string;
+  /** The address or number the caller named, for a channel offered from an identifier. */
+  recipient?: string;
+}
+
 /**
  * Cached payload representing an open recovery challenge. Single-use: the
  * challenge is deleted from cache when redeemed by {@link RecoveryOrchestrator.verifyChannel}.
@@ -43,12 +51,17 @@ export interface RecoveryEligibleChannel {
 export interface RecoveryChallengePayload<K extends string = string> {
   /** Opaque identifier for the recovery challenge; the cache key suffix. */
   challengeId: string;
-  /** Resolved actor when the identifier was recognised; `undefined` when policy allowed an anonymous challenge to prevent user enumeration. */
+  /** Resolved actor; `undefined` for a decoy, issued for an identifier that cannot be used to recover an account so that the response does not say so. */
   actor?: TargetActor<K>;
   /** Why the actor is attempting to recover. */
   reason: RecoveryReason;
   /** Channels the actor may use to complete recovery. */
-  eligibleChannels: RecoveryEligibleChannel[];
+  eligibleChannels: RecoveryChallengeChannel[];
+  /**
+   * Stands in for the sub-challenge id in responses. Set when the flow was started from
+   * an identifier, where nothing returned may depend on whether the account exists.
+   */
+  channelChallengeAlias?: string;
   /** The channel the actor has selected, after {@link RecoveryOrchestrator.issueChannelChallenge}. */
   selectedChannel?: RecoveryChannel;
   /** Reference to the per-factor sub-challenge for `email` / `phone` channels. */
@@ -70,7 +83,7 @@ export interface RecoverySessionPayload<K extends string = string> {
   actor: TargetActor<K>;
   reason: RecoveryReason;
   verifiedVia: { channel: RecoveryChannel; methodId?: string };
-  /** Action kinds the holder may pass to {@link RecoveryOrchestrator.completeRecovery}. */
+  /** Action kinds the holder may pass to {@link RecoveryOrchestrator.completeRecovery}. Alternatives: the session performs one. */
   grantedActions: RecoveryActionKind[];
   issuedAt: DateTime;
   expiresAt: DateTime;
@@ -80,13 +93,20 @@ export interface RecoverySessionPayload<K extends string = string> {
 export type RecoveryIdentifier = { kind: 'email'; value: string } | { kind: 'phone'; value: string };
 
 /**
- * Input for {@link RecoveryOrchestrator.initiateRecovery}. Exactly one of
- * `actorId` or `identifier` should be supplied.
+ * Input for {@link RecoveryOrchestrator.initiateRecovery}. Supply `identifier` for
+ * an unauthenticated caller, and `actorId` alone for one known to be the actor.
  */
 export interface InitiateRecoveryInput<K extends string = string> {
-  /** The actor id, when the caller already knows it (e.g. a re-authenticated user clicking "forgot password" from settings). */
+  /**
+   * The actor id, when the caller already knows it (e.g. a re-authenticated user clicking "forgot password" from settings).
+   * On its own it returns every channel on file, so never use it alone for an unauthenticated caller.
+   */
   actorId?: string;
-  /** A bare identifier, used when the actor id is not known (e.g. an unauthenticated forgot-password form). */
+  /**
+   * What an unauthenticated caller typed (e.g. into a forgot-password form). The response is the same whether or not
+   * it belongs to an account. An email is resolved to its actor here. For a phone number, pass the `actorId` your
+   * application resolved as well, and omit it when there is none.
+   */
   identifier?: RecoveryIdentifier;
   /** Why the actor is recovering. */
   reason: RecoveryReason;
@@ -105,7 +125,11 @@ export interface InitiateRecoveryResult {
 export type RecoveryChannelChallengeRequest =
   { channel: 'email'; methodId: string; issueMethod?: 'code' | 'magiclink' } | { channel: 'phone'; methodId: string } | { channel: 'recoveryCode' };
 
-/** Response from {@link RecoveryOrchestrator.issueChannelChallenge}. */
+/**
+ * Response from {@link RecoveryOrchestrator.issueChannelChallenge}. Only `channel`, `challengeId`,
+ * and `expiresAt` are for the client: `alreadyIssued`, `decoy`, the recipient, and the code are for
+ * delivery, and the first two say whether an account exists.
+ */
 export type RecoveryChannelChallengeResponse =
   | {
       channel: 'email';
@@ -117,6 +141,8 @@ export type RecoveryChannelChallengeResponse =
       emailAddress: string;
       /** The one-time code or magic-link token. The consumer is responsible for delivering it. */
       code: string;
+      /** Set when no account can be recovered through this address. Do not deliver `code`, which never verifies, and do not tell the client. */
+      decoy?: true;
     }
   | {
       channel: 'phone';
@@ -127,6 +153,8 @@ export type RecoveryChannelChallengeResponse =
       phoneNumber: string;
       /** The one-time code. The consumer is responsible for delivering it (SMS/WhatsApp). */
       code: string;
+      /** Set when no account can be recovered through this number. Do not deliver `code`, which never verifies, and do not tell the client. */
+      decoy?: true;
     }
   | { channel: 'recoveryCode'; expiresAt: DateTime };
 
@@ -149,6 +177,7 @@ export type RecoveryProof =
 export interface VerifyChannelResult {
   recoverySessionToken: string;
   expiresAt: DateTime;
+  /** The actions the session may perform. Alternatives: it performs one of them, then it is spent. */
   grantedActions: RecoveryActionKind[];
 }
 

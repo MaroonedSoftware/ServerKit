@@ -4,6 +4,7 @@ import type { CacheProvider } from '@maroonedsoftware/cache';
 import { RecoverySessionService, RecoverySessionServiceOptions } from '../../src/recovery/recovery.session.service.js';
 import { AuthenticationSessionService, AuthenticationSessionServiceOptions } from '../../src/authentication.session.service.js';
 import type { JwtProvider } from '../../src/providers/jwt.provider.js';
+import { MemoryCache } from '../memory.cache.js';
 
 const makeCache = () => {
   const store = new Map<string, string>();
@@ -115,5 +116,34 @@ describe('RecoverySessionService', () => {
     expect(await authService.getSession(session.recoverySessionToken)).toBeUndefined();
     expect(cache.store.has(`auth_session_${session.recoverySessionToken}`)).toBe(false);
     expect(cache.store.has(`recovery_session_${session.recoverySessionToken}`)).toBe(true);
+  });
+
+  it('restore puts a redeemed session back for the time it had left', async () => {
+    vi.useFakeTimers();
+    try {
+      const memory = new RecoverySessionService(new RecoverySessionServiceOptions(Duration.fromObject({ minutes: 10 })), new MemoryCache());
+      const issue = () =>
+        memory.issue({
+          actor: { kind: 'user', actorId: 'user-1' },
+          reason: 'password_reset',
+          verifiedVia: { channel: 'email', methodId: 'email-1' },
+          grantedActions: ['resetPassword'],
+        });
+
+      const { recoverySessionToken: token } = await issue();
+      vi.advanceTimersByTime(Duration.fromObject({ minutes: 9 }).toMillis());
+      await memory.restore((await memory.redeem(token))!);
+      expect(await memory.peek(token)).toMatchObject({ grantedActions: ['resetPassword'] });
+      vi.advanceTimersByTime(Duration.fromObject({ minutes: 2 }).toMillis());
+      expect(await memory.peek(token)).toBeNull();
+
+      const expired = await issue();
+      await memory.redeem(expired.recoverySessionToken);
+      vi.advanceTimersByTime(Duration.fromObject({ minutes: 11 }).toMillis());
+      await memory.restore(expired);
+      expect(await memory.peek(expired.recoverySessionToken)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -116,10 +116,10 @@ The same pattern covers `discord/comms`, `slack/comms`, `telegram/comms`, `whats
 transport-free SCIM core at the root, each framework's transport behind its subpath), and every
 external SDK or driver: `appconfig/{aws,gcp,postgres,yaml}`, `storage/{s3,gcs}`, `cache/ioredis`,
 `jobbroker/pgboss`, `telemetry/{kysely,otlp,google}`, `zod/serializer`, and the `johnny5`
-integrations (`johnny5/{postgres,redis,kysely,permissions,keyring,serverkit}`).
+integrations (`johnny5/{bin,postgres,redis,kysely,permissions,keyring,serverkit}`).
 
 Not every subpath is an integration. `discord/gateway`, `slack/socketmode`, `permissions/conformance`,
-`kysely/testing`, and `utilities/extensions` split off code that most importers do not want loaded,
+`kysely/testing`, `utilities/extensions`, and `johnny5/{docker,versions,filesystem}` split off code that most importers do not want loaded,
 so each package's `AGENTS.md` is the place to look for the reason.
 
 **When adding an integration:** put the adapter in the higher-level package, export it as a
@@ -293,8 +293,11 @@ and it will fail at runtime rather than at compile time.
 pnpm build        # turbo run build, dependency-aware
 pnpm test         # vitest run, every package through the root vitest.config.ts
 pnpm test:turbo   # turbo run test, per package, building dependencies first
-pnpm lint         # turbo run lint
-pnpm format       # turbo run format
+pnpm lint         # turbo run lint, reports only and fails on any warning
+pnpm lint:fix     # turbo run lint:fix, eslint --fix per package
+pnpm format       # prettier --write over the whole repo
+pnpm format:check # prettier --check, as CI runs it
+pnpm deps:check   # fail on a declared dependency nothing imports, or an import nothing declares
 pnpm changeset    # add a changeset file
 ```
 
@@ -324,6 +327,13 @@ the `build` script (`tsup.config.ts` for `johnny5`), and the peer declared under
 `peerDependenciesMeta` as optional if it pulls in an external SDK.
 
 A new or changed _dependency_ between packages also has to agree with "Dependency layers" above.
+
+### External dependency ranges
+
+An external package that two or more workspace packages use has its range in the `catalog:` block of
+`pnpm-workspace.yaml`, and each manifest says `catalog:`. Peer ranges that two packages share live in
+the separate `peers` catalog (`catalog:peers`), because a peer range is a floor for consumers and not
+the version tested here. A package used once keeps its range in its own `package.json`.
 
 ### Commits and pull requests
 

@@ -48,7 +48,8 @@
   "scripts": {
     "build": "tsup src/index.ts src/pgboss.ts --format esm --sourcemap && tsc --emitDeclarationOnly --declaration",
     "build:ci": "eslint --max-warnings=0 && pnpm run build",
-    "lint": "eslint --fix",
+    "lint": "eslint --max-warnings=0",
+    "lint:fix": "eslint --fix",
     "format": "prettier --write .",
     "test": "vitest run",
     "test:ci": "vitest run --coverage"
@@ -56,15 +57,15 @@
   "dependencies": {
     "@maroonedsoftware/errors": "workspace:*",
     "@maroonedsoftware/logger": "workspace:*",
-    "injectkit": "^1.7.1",
-    "luxon": "^3.7.2"
+    "injectkit": "catalog:",
+    "luxon": "catalog:"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.16",
     "@repo/config-eslint": "workspace:*",
     "@repo/config-typescript": "workspace:*",
-    "@types/luxon": "^3.7.5",
-    "kysely": "^0.29.5",
+    "@types/luxon": "catalog:",
+    "kysely": "catalog:",
     "pg-boss": "^12.38.2"
   },
   "peerDependencies": {

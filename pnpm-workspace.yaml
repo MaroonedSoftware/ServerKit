@@ -1,6 +1,52 @@
 packages:
   - apps/*
   - packages/*
+
+# Ranges for external packages that more than one workspace package uses. A manifest says `catalog:`,
+# and pnpm writes the real range into the published package.json (`pnpm pack` and `pnpm publish` do;
+# `npm publish` does not).
+catalog:
+  '@aws-sdk/client-s3': ^3.1121.0
+  '@aws-sdk/client-secrets-manager': ^3.1121.0
+  '@aws-sdk/lib-storage': ^3.1121.0
+  '@aws-sdk/s3-request-presigner': ^3.1121.0
+  '@koa/router': ^15.7.0
+  '@modelcontextprotocol/sdk': ^1.32.0
+  '@node-rs/argon2': ^2.2.0
+  '@types/koa': ^3.0.3
+  '@types/luxon': ^3.7.5
+  '@types/pg': ^8.23.1
+  '@types/type-is': ^1.6.7
+  deepmerge-ts: ^8.0.2
+  eslint: ^10.17.0
+  fast-json-stringify: ^7.0.0
+  fastify: ^5.12.5
+  injectkit: ^1.7.1
+  ioredis: ^6.0.0
+  koa: ^3.3.1
+  kysely: ^0.29.5
+  luxon: ^3.7.2
+  pg: ^8.23.0
+  prettier: ^3.9.6
+  rate-limiter-flexible: ^11.2.0
+  tsup: ^8.5.1
+  type-is: ^2.1.0
+  typescript: 6.0.3
+  vitest: ^4.1.12
+  yaml: ^2.9.0
+  zod: ^4.6.6
+
+catalogs:
+  # Peer ranges are separate because they are floors, not the versions tested here. Two packages that
+  # peer on the same library share one entry, so an app can always satisfy both.
+  peers:
+    '@koa/router': ^15.2.0
+    fastify: ^5.0.0
+    ioredis: ^5.10.1 || ^6.0.0
+    kysely: ^0.29.5
+    pg: ^8.21.0
+    zod: ^4.6.6
+
 # pnpm 11 reads this from pnpm-workspace.yaml, not .npmrc. "warn" surfaces a
 # stale-deps notice before `pnpm run` but never auto-installs/purges, so it is
 # TTY-safe (no ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY in sandboxed/CI runs).
