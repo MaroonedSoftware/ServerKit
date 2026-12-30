@@ -301,6 +301,8 @@ A holder that is handed only an access token and never refreshes, such as a time
 
 A session ends at the `expiresAt` it was created with. `rotateSession` and `updateSession` carry it forward, so re-verifying a factor (a step-up) cannot keep a session alive: rotated 29 days into a 30-day session, it still ends a day later. The cache entry is rewritten with the time that is left as its TTL, and a session already past its expiry is refused with a 401. Pass `expiration` to either method to move `expiresAt` to `now + expiration` deliberately.
 
+A refresh token expires with its session at the latest: its `exp` is the sooner of `refreshExpiresIn` and the session's `expiresAt`. `expiresIn` is therefore how long a sign-in lasts, however long `refreshExpiresIn` is. After extending a session with `updateSession`, issue new tokens: the refresh token the client holds keeps the earlier expiry.
+
 #### Refresh-token rotation and theft detection
 
 Refresh tokens are single-use JWTs that carry `kind: 'refresh'`, `jti`, `familyId`, and `sessionToken` claims. On `refreshSession`:
@@ -317,9 +319,10 @@ Some clients present one refresh token twice without being compromised: MCP host
 new AuthenticationSessionServiceOptions(
   'https://auth.example.com',
   'https://api.example.com',
-  Duration.fromObject({ hours: 1 }),
+  Duration.fromObject({ days: 30 }),
   Duration.fromObject({ days: 30 }),
   Duration.fromObject({ seconds: 30 }), // refreshReuseGrace
+  Duration.fromObject({ hours: 1 }), // accessTokenExpiresIn
 );
 ```
 

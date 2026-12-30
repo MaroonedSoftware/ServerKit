@@ -300,16 +300,16 @@ registry.register(AuthenticationSchemeHandler).useClass(AuthenticationSchemeHand
 // registry.register(AuthenticationHandlerMap).useMap(AuthenticationHandlerMap).set('bearer', ChainedAuthenticationHandler);
 
 // Sessions
-registry
-  .register(AuthenticationSessionServiceOptions)
-  .useValue(
-    new AuthenticationSessionServiceOptions(
-      'https://auth.example.com',
-      ['https://api.example.com'],
-      Duration.fromObject({ minutes: 15 }),
-      Duration.fromObject({ days: 30 }),
-    ),
-  );
+registry.register(AuthenticationSessionServiceOptions).useValue(
+  new AuthenticationSessionServiceOptions(
+    'https://auth.example.com',
+    ['https://api.example.com'],
+    Duration.fromObject({ days: 30 }), // session: how long a sign-in lasts
+    Duration.fromObject({ days: 30 }), // refresh token: never outlives its session
+    undefined, // refreshReuseGrace
+    Duration.fromObject({ minutes: 15 }), // access token
+  ),
+);
 
 // Policies — bundled mappings spread into your registry
 const policies = new PolicyRegistryMap();
@@ -597,6 +597,9 @@ checks belong to the app:
 - **A blank `userAgent` means absent, and that is load-bearing.** Both adapters set it to `''` when
   the header is missing — Koa's `ctx.get`, and the Fastify plugin explicitly — so
   `normaliseSessionDevice` drops it. Skip that and every session records an empty string.
+- **A refresh token cannot outlive its session.** Its `exp` is the sooner of `refreshExpiresIn` and the
+  session's `expiresAt`. `expiresIn` is therefore how long a sign-in lasts: for short access tokens on
+  a long sign-in, set `accessTokenExpiresIn`, not a short `expiresIn`.
 - **An empty audience list accepts nothing.** `expectedAudience: []` refuses every token, and
   `AuthenticationSessionServiceOptions` throws on `[]` or a blank audience.
 - **An audience mismatch is refused before the cache is read.** It records `session.validation_failed`

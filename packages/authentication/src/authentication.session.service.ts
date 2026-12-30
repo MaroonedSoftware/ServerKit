@@ -126,9 +126,10 @@ export class AuthenticationSessionServiceOptions {
      */
     public readonly expiresIn: Duration,
     /**
-     * Lifetime of session-level refresh tokens. Defaults to 30 days when
-     * unspecified. Refresh tokens are JWTs and the family-tracking cache
-     * entries inherit this TTL, refreshed on every rotation.
+     * Longest a refresh token lives. Defaults to 30 days when unspecified. A
+     * refresh token never outlives its session, so one longer than
+     * {@link expiresIn} only matters for sessions created with a longer
+     * expiration of their own. The family-tracking cache entries use this TTL.
      */
     public readonly refreshExpiresIn: Duration = Duration.fromObject({ days: 30 }),
     /**
@@ -449,6 +450,16 @@ export class AuthenticationSessionService {
         message: `session ${session.sessionToken} has no familyId; cannot mint refresh token`,
       });
     }
+    // Whole seconds on both sides: `exp` has no finer resolution, and a session
+    // is stored without its milliseconds.
+    const sessionSeconds = session.expiresAt.toUnixInteger() - DateTime.utc().toUnixInteger();
+    if (sessionSeconds <= 0) {
+      throw unauthorizedError('Bearer error="invalid_token"').withInternalDetails({
+        message: `session ${session.sessionToken} expired at ${session.expiresAt.toISO()}`,
+      });
+    }
+    const expiresIn = Duration.fromObject({ seconds: Math.min(Math.floor(this.options.refreshExpiresIn.as('seconds')), sessionSeconds) });
+
     const jti = crypto.randomUUID();
     const payload: RefreshTokenPayload = {
       kind: 'refresh',
@@ -456,13 +467,7 @@ export class AuthenticationSessionService {
       familyId: session.familyId,
       sessionToken: session.sessionToken,
     };
-    const { token } = this.jwtProvider.create(
-      payload,
-      session.subject,
-      this.options.issuer,
-      session.audience ?? this.options.audience,
-      this.options.refreshExpiresIn,
-    );
+    const { token } = this.jwtProvider.create(payload, session.subject, this.options.issuer, session.audience ?? this.options.audience, expiresIn);
     return { token, jti, familyId: session.familyId };
   }
 
@@ -531,7 +536,8 @@ export class AuthenticationSessionService {
    * The session keeps the absolute `expiresAt` it was created with, so
    * re-verifying a factor (a step-up) cannot extend a session: called 29 days
    * into a 30-day session, it still ends a day later. Pass `expiration` to
-   * move `expiresAt` to `now + expiration` deliberately.
+   * move `expiresAt` to `now + expiration` deliberately. Refresh tokens already
+   * issued keep the old session's expiry; issue new ones to use the added time.
    *
    * Claims are deep-merged into the existing session claims (arrays are de-duplicated).
    * For factors, an existing entry with the same `methodId` has its `authenticatedAt`
@@ -890,7 +896,8 @@ export class AuthenticationSessionService {
    * with reserved JWT fields. The refresh token carries `kind`, `jti`, `familyId`,
    * and `sessionToken` claims; its `jti` is single-use, and presenting it twice
    * revokes the session and every session rotated from it (see
-   * {@link AuthenticationSessionService.refreshSession}).
+   * {@link AuthenticationSessionService.refreshSession}). It expires with the
+   * session at the latest.
    *
    * @param sessionToken         - The opaque session token to generate tokens for.
    * @param accessTokenExpiresIn - Lifetime of this one access token, overriding
@@ -899,7 +906,7 @@ export class AuthenticationSessionService {
    *   a time-boxed pass, so its token can last as long as the pass does. Tokens
    *   a later `refreshSession` issues go back to the configured lifetime.
    * @returns An {@link AuthenticationToken} containing the access and refresh tokens.
-   * @throws 401 when no session exists for the given token.
+   * @throws 401 when no session exists for the given token, or it has expired.
    */
   async issueTokenForSession(sessionToken: string, accessTokenExpiresIn?: Duration): Promise<AuthenticationToken> {
     const session = await this.getSession(sessionToken);
