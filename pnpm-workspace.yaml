@@ -31,7 +31,7 @@ catalog:
   rate-limiter-flexible: ^11.2.0
   tsup: ^8.5.1
   type-is: ^2.1.0
-  typescript: 6.0.3
+  typescript: 7.1.2
   vitest: ^4.1.12
   yaml: ^2.9.0
   zod: ^4.6.6
