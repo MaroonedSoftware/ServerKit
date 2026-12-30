@@ -22,7 +22,7 @@ catalog:
   fast-json-stringify: ^7.0.0
   fastify: ^5.12.5
   injectkit: ^1.7.1
-  ioredis: ^6.0.0
+  ioredis: ^5.10.1 || ^6.0.0
   koa: ^3.3.1
   kysely: ^0.29.5
   luxon: ^3.7.2
