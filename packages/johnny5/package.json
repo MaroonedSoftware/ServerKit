@@ -72,7 +72,8 @@
     "./keyring": {
       "types": "./dist/integrations/keyring/index.d.ts",
       "import": "./dist/integrations/keyring/index.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "license": "MIT",
   "files": [

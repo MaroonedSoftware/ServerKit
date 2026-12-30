@@ -35,7 +35,8 @@
     "./extensions": {
       "types": "./dist/extensions.d.ts",
       "import": "./dist/extensions.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "license": "MIT",
   "files": [

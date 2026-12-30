@@ -116,10 +116,10 @@ The same pattern covers `discord/comms`, `slack/comms`, `telegram/comms`, `whats
 transport-free SCIM core at the root, each framework's transport behind its subpath), and every
 external SDK or driver: `appconfig/{aws,gcp,postgres,yaml}`, `storage/{s3,gcs}`, `cache/ioredis`,
 `jobbroker/pgboss`, `telemetry/{kysely,otlp,google}`, `zod/serializer`, and the `johnny5`
-integrations (`johnny5/{postgres,redis,kysely,permissions,keyring,serverkit}`).
+integrations (`johnny5/{bin,postgres,redis,kysely,permissions,keyring,serverkit}`).
 
 Not every subpath is an integration. `discord/gateway`, `slack/socketmode`, `permissions/conformance`,
-`kysely/testing`, and `utilities/extensions` split off code that most importers do not want loaded,
+`kysely/testing`, `utilities/extensions`, and `johnny5/{docker,versions,filesystem}` split off code that most importers do not want loaded,
 so each package's `AGENTS.md` is the place to look for the reason.
 
 **When adding an integration:** put the adapter in the higher-level package, export it as a
