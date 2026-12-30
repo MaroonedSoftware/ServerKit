@@ -4,12 +4,13 @@ import { RateLimiterCompatibleAbstract } from 'rate-limiter-flexible';
 import { httpError, unauthorizedError } from '@maroonedsoftware/errors';
 import { PolicyService } from '@maroonedsoftware/policies';
 import { AuditRecorder } from '../../audit/audit.recorder.js';
-import type { PasswordVerifyFailureReason } from '../../audit/password.audit.event.js';
+import type { PasswordCredentialAction, PasswordVerifyFailureReason } from '../../audit/password.audit.event.js';
 import { PasswordFactorRepository, PasswordValue } from './password.factor.repository.js';
 import { PasswordStrengthProvider } from '../../providers/password.strength.provider.js';
 import { PasswordHashProvider } from '../../providers/password.hash.provider.js';
 import { CacheProvider } from '@maroonedsoftware/cache';
 import { DateTime, Duration } from 'luxon';
+import { AuthenticationSessionService } from '../../authentication.session.service.js';
 
 type RegistrationPayload = {
   id: string;
@@ -17,6 +18,21 @@ type RegistrationPayload = {
   salt: string;
   expiresAt: number;
   issuedAt: number;
+};
+
+/** What happens to the actor's sessions when their password is changed or removed. */
+export type PasswordCredentialChangeOptions = {
+  /**
+   * The session to leave signed in, normally the one making the request. Every
+   * other session of the actor is revoked.
+   */
+  keepSessionToken?: string;
+  /**
+   * Set `false` to leave every session alive, for a caller that revokes them
+   * itself or changes a password for a reason that does not call for it.
+   * Defaults to `true`.
+   */
+  revokeSessions?: boolean;
 };
 
 /**
@@ -36,6 +52,10 @@ type RegistrationPayload = {
  *   in the cache and returns a `registrationId`; {@link createPasswordFactorFromRegistration}
  *   binds it to an actor. This lets callers collect a password before the actor
  *   record exists (e.g. during a sign-up flow that also verifies an email).
+ *
+ * Changing or removing a password revokes the actor's sessions when an
+ * {@link AuthenticationSessionService} is bound, so whoever signed in with the
+ * old one is signed out. Pass `keepSessionToken` to keep the caller's own.
  */
 @Injectable()
 export class PasswordFactorService {
@@ -48,7 +68,34 @@ export class PasswordFactorService {
     private readonly cache: CacheProvider,
     /** Records verification outcomes and credential changes. Defaulted, so audit is opt-in. */
     private readonly audit: AuditRecorder = new AuditRecorder(),
+    /**
+     * Used to revoke the actor's sessions when their password is changed or
+     * removed. Optional so the service can still be constructed standalone; bind
+     * it in DI (as any app using sessions already does) and it happens by default.
+     */
+    private readonly authenticationSessionService?: AuthenticationSessionService,
   ) {}
+
+  /** Revoke the actor's sessions after a credential change, unless the caller opted out. */
+  private async revokeSessions(actorId: string, action: PasswordCredentialAction, options: PasswordCredentialChangeOptions) {
+    if (options.revokeSessions === false) return;
+    if (!this.authenticationSessionService) {
+      await this.audit.record({
+        type: 'password.sessions_not_revoked',
+        category: 'privilege',
+        outcome: 'success',
+        actorId,
+        data: { action },
+      });
+      return;
+    }
+    const count = await this.authenticationSessionService.revokeAllForSubject(
+      actorId,
+      'credential_change',
+      options.keepSessionToken === undefined ? {} : { exceptSessionToken: options.keepSessionToken },
+    );
+    await this.audit.record({ type: 'password.sessions_revoked', category: 'privilege', outcome: 'success', actorId, data: { action, count } });
+  }
 
   /** Record a refused password. Emitted at the decision point, never from a catch block. */
   private async auditVerifyFailed(actorId: string, reason: PasswordVerifyFailureReason, factorId?: string) {
@@ -238,10 +285,11 @@ export class PasswordFactorService {
 
   /**
    * Replaces the actor's password after validating strength and checking the last 10 passwords for reuse.
+   * Revokes the actor's sessions; see {@link PasswordCredentialChangeOptions}.
    *
    * @returns The updated {@link PasswordFactor}.
    */
-  async updatePasswordFactor(actorId: string, password: string, needsReset: boolean = false) {
+  async updatePasswordFactor(actorId: string, password: string, needsReset: boolean = false, options: PasswordCredentialChangeOptions = {}) {
     let factor = await this.passwordFactorRepository.getFactor(actorId, actorId);
     if (!factor) {
       throw httpError(404).withDetails({ actorId: 'Password factor not found' });
@@ -258,14 +306,16 @@ export class PasswordFactorService {
       actorId,
       data: { factorId: factor.id, needsReset },
     });
+    await this.revokeSessions(actorId, 'update', options);
 
     return factor;
   }
 
-  /** Permanently removes the actor's password factor. */
-  async deleteFactor(actorId: string) {
+  /** Permanently removes the actor's password factor. Revokes the actor's sessions; see {@link PasswordCredentialChangeOptions}. */
+  async deleteFactor(actorId: string, options: PasswordCredentialChangeOptions = {}) {
     await this.passwordFactorRepository.deleteFactor(actorId, actorId);
     await this.audit.record({ type: 'password.deleted', category: 'credential', outcome: 'success', actorId, data: {} });
+    await this.revokeSessions(actorId, 'delete', options);
   }
 
   /**
@@ -337,10 +387,11 @@ export class PasswordFactorService {
 
   /**
    * Changes the actor's password and clears the `needsReset` flag. Validates strength before persisting.
+   * Revokes the actor's sessions; see {@link PasswordCredentialChangeOptions}.
    *
    * @returns The updated {@link PasswordFactor}.
    */
-  async changePassword(actorId: string, password: string) {
+  async changePassword(actorId: string, password: string, options: PasswordCredentialChangeOptions = {}) {
     await this.ensurePasswordAllowed(password);
 
     const passwordFactor = await this.passwordFactorRepository.getFactor(actorId, actorId);
@@ -359,6 +410,7 @@ export class PasswordFactorService {
       actorId,
       data: { factorId: updatedFactor.id },
     });
+    await this.revokeSessions(actorId, 'change', options);
 
     return updatedFactor;
   }

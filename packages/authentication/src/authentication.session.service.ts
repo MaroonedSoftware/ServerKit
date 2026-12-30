@@ -97,6 +97,17 @@ export type CreateOrUpdateSessionOptions = {
 };
 
 /**
+ * Per-call options for {@link AuthenticationSessionService.revokeAllForSubject}.
+ */
+export type RevokeAllForSubjectOptions = {
+  /**
+   * The one session to leave alive, normally the one making the request. Ignored
+   * when it is not a live session of the subject.
+   */
+  exceptSessionToken?: string;
+};
+
+/**
  * Configuration options for {@link AuthenticationSessionService}.
  */
 @Injectable()
@@ -777,15 +788,21 @@ export class AuthenticationSessionService {
    *
    * @param subject - The subject identifier whose sessions should be revoked.
    * @param reason  - The reason surfaced to `onSessionRevoked`. Defaults to `'logout'`.
+   * @param options - `exceptSessionToken` keeps one session alive ("sign out everywhere else").
+   *   A rotation of the kept session that overlaps this call still fails with a 401.
    * @returns The number of sessions that were revoked.
    */
-  async revokeAllForSubject(subject: string, reason: SessionRevocationReason = 'logout'): Promise<number> {
+  async revokeAllForSubject(subject: string, reason: SessionRevocationReason = 'logout', options: RevokeAllForSubjectOptions = {}): Promise<number> {
     // Before the index is read, so a rotation in flight either is listed or sees it.
-    await this.cache.set(this.getSubjectRevokedKey(subject), crypto.randomUUID(), SUBJECT_REVOKED_TTL);
+    const marker = crypto.randomUUID();
+    await this.cache.set(this.getSubjectRevokedKey(subject), marker, SUBJECT_REVOKED_TTL);
+
+    const kept = options.exceptSessionToken === undefined ? undefined : await this.keepThroughRevocation(subject, options.exceptSessionToken, marker);
 
     const tokens = await this.getSubjectSessions(subject);
     let revoked = 0;
     for (const token of tokens) {
+      if (token === kept) continue;
       const session = await this.getSession(token);
       if (!session) {
         await this.removeSubjectSession(subject, token);
@@ -806,6 +823,22 @@ export class AuthenticationSessionService {
     });
 
     return revoked;
+  }
+
+  /**
+   * Stamp the session a revocation leaves alive with that revocation's marker, as if it had been
+   * created after it. Without the stamp its next rotation would take it for a revoked one.
+   *
+   * @returns The token to skip, or `undefined` when it is not a live session of `subject`.
+   */
+  private async keepThroughRevocation(subject: string, sessionToken: string, marker: string): Promise<string | undefined> {
+    const session = await this.getSession(sessionToken);
+    if (!session || session.subject !== subject) return undefined;
+    const remaining = session.expiresAt.diff(DateTime.utc());
+    if (remaining.toMillis() <= 0) return undefined;
+    session.revocationMarker = marker;
+    await this.cache.update(this.getSessionKey(sessionToken), this.serializeSession(session), remaining);
+    return sessionToken;
   }
 
   /**

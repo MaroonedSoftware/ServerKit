@@ -143,8 +143,9 @@ export interface AuthenticationSession {
 
 /**
  * The reason a session was revoked, carried on the `session.revoked` audit event.
+ * `'credential_change'` is a password changed or removed while the session was live.
  */
-export type SessionRevocationReason = 'logout' | 'rotate' | 'theft' | 'expiry' | 'recovery';
+export type SessionRevocationReason = 'logout' | 'rotate' | 'theft' | 'expiry' | 'recovery' | 'credential_change';
 
 /**
  * Sentinel value representing an unauthenticated or failed authentication state.

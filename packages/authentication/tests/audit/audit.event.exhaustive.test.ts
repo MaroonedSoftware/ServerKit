@@ -44,6 +44,8 @@ const categoryFor = (type: AuthenticationAuditEvent['type']): AuditEventCategory
     case 'password.updated':
     case 'password.changed':
     case 'password.deleted':
+    case 'password.sessions_revoked':
+    case 'password.sessions_not_revoked':
       return 'credential';
     case 'password.rate_limit_cleared':
       return 'privilege';
