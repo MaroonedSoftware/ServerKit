@@ -208,7 +208,8 @@ app.get('/events', async (_request, reply) => {
 `openSseReply` hijacks the reply and hands the raw socket to the shared SSE transport. Do not
 `send` afterwards. Always pass `builder.lifecycleSignal` so shutdown drains open streams instead
 of waiting out the grace period, and register cleanup with `stream.onClose`. Headers are flushed
-on the first write (an event, a comment, or the heartbeat), not when the stream opens.
+on the first write (an event, a comment, or the heartbeat), not when the stream opens. Headers
+already set on the reply, `corsPlugin`'s included, are sent with the stream's own.
 
 ## Zod schemas
 

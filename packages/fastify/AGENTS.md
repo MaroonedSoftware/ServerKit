@@ -262,6 +262,9 @@ follow the snippets here rather than translating the Koa skills, which describe 
 - **An SSE stream flushes its headers on the first write, not when it opens.** A client sees no
   response until an event, a comment, or the heartbeat is written; `serverFeedRoutes` with no
   backlog and `heartbeatMs: 0` is silent until the first live event.
+- **An SSE stream sends the headers already set on the reply**, `corsPlugin`'s included, with its own
+  on top. A bare `reply.hijack()` does not: Fastify writes them only when it sends the response, so
+  copy `reply.getHeaders()` to `reply.raw` first when you take a reply over yourself.
 - **An SSE stream never ends on its own.** Without `options.signal`, every connected client holds
   `server.close()` open until the grace period force-closes it.
 - **The zod validator is synchronous**, as Fastify requires. A schema with async refinements or
@@ -285,6 +288,7 @@ src/
   hooks/                       require.policy, require.signature (route guards)
   sse/sse.reply.ts             openSseReply
   serverfeed.ts                Subpath entry for ./serverfeed
+  sse/hijack.reply.ts               takes a reply over without losing its headers (internal)
   hooks/policy.guards.ts            the guards requirePolicy returned, for bodyParserPlugin's warning (internal)
   serverfeed/server.feed.routes.ts  serverFeedRoutes
   zod.ts                       Subpath entry for ./zod

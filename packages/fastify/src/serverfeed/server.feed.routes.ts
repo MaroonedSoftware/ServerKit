@@ -6,6 +6,7 @@ import type { SseStreamOptions } from '@maroonedsoftware/servercore';
 import { requirePolicy } from '../hooks/require.policy.hook.js';
 import type { ServerKitContext } from '../serverkit.context.js';
 import { requestHeader } from '../request/request.accessors.js';
+import { hijackReply } from '../sse/hijack.reply.js';
 
 /**
  * A Fastify adapter for `@maroonedsoftware/serverfeed`: a Server-Sent Events feed over the
@@ -70,7 +71,7 @@ export function serverFeedRoutes(options: ServerFeedRoutesOptions): FastifyPlugi
       handleServerFeed(
         {
           res: reply.raw,
-          hijack: () => void reply.hijack(),
+          hijack: () => hijackReply(reply),
           query: request.query as Record<string, unknown>,
           get: name => requestHeader(request, name),
         },
