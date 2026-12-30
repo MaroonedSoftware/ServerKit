@@ -268,7 +268,8 @@ See [.claude/skills/koa-route](../../.claude/skills/koa-route) and
   `@maroonedsoftware/mcp` is the cautionary case.
 - **`DefaultSignaturePolicy` denies on a length mismatch too**, which is how a missing or empty
   header is handled without tripping `timingSafeEqual`'s equal-length requirement. Diagnostics
-  (header, algorithm, digest, both signatures) go to `internalDetails`; the secret never does.
+  (header, algorithm, digest, the supplied signature) go to `internalDetails`; the secret and the
+  signature that would have been accepted never do.
 - **`ServerKitContext` is declaration-merged** (interface + abstract class) so one symbol is both
   the type and the DI token, like `Logger` and `JobContext`. Do not split it.
 - **`setup` registers `ServerKitContext` as a scoped placeholder** so services can inject it;

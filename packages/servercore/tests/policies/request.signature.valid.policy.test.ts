@@ -43,13 +43,15 @@ describe('DefaultSignaturePolicy', () => {
     }
   });
 
-  it('keeps the secret out of the denial diagnostics', async () => {
+  it('keeps the secret and the expected signature out of the denial diagnostics', async () => {
     const result = await evaluate(Buffer.from('body'), 'bad-signature');
 
     expect(isPolicyResultDenied(result)).toBe(true);
     if (isPolicyResultDenied(result)) {
       expect(result.internalDetails).toMatchObject({ message: 'Invalid signature', header: OPTIONS.header, algorithm: OPTIONS.algorithm });
+      expect(result.internalDetails).toMatchObject({ signature: 'bad-signature' });
       expect(JSON.stringify(result.internalDetails)).not.toContain(OPTIONS.secret);
+      expect(JSON.stringify(result.internalDetails)).not.toContain(computeSignature(OPTIONS, Buffer.from('body')));
     }
   });
 
