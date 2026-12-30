@@ -30,7 +30,7 @@ response serialization) for the `/zod` subpath.
   lines, `request.log`, and plugin warnings land wherever the application logs.
 - Routes are plain Fastify plugins passed to `setupRoutes`, optionally mounted under a prefix.
 - `bodyParserPlugin`: body parsing through ServerKit's DI parsers, gated by each route's
-  `config.body` allow-list, with the shared 400 / 411 / 415 / 422 contract. The parsed value lands
+  `config.body` allow-list, with the shared 400 / 411 / 413 / 415 / 422 contract. The parsed value lands
   on Fastify's own `request.body`, the raw bytes on `request.rawBody`.
 - `corsPlugin` (`@fastify/cors` with `'*'`, exact, and RegExp origins), `rateLimiterPlugin`
   (per-IP `rate-limiter-flexible`, 429 with `retry-after` / `x-ratelimit-*`), and
@@ -184,7 +184,7 @@ app.post('/invoices', { config: { body: ['application/json'] } }, async request 
 
 - The parsed value is on `request.body` and the raw bytes on `request.rawBody`.
 - A route with no `config.body` accepts no body: sending one is a 400. A missing required body is
-  a 411, a disallowed type a 415, an unreadable one a 422.
+  a 411, a disallowed type a 415, one past its parser's `limit` a 413, an unreadable one a 422.
 - Fastify's `bodyLimit` acts only as a `Content-Length` pre-check (a 413). The ceiling enforced
   while reading is the parser's own option, e.g. `JsonParserOptions.limit`.
 - `GET`, `HEAD`, and `TRACE` are never parsed by Fastify, so they carry no `request.body`.

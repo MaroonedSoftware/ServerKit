@@ -26,7 +26,8 @@ const BODYLESS_METHODS = new Set(['GET', 'HEAD', 'TRACE']);
  * A route with no `body` entry accepts no body at all, so an unexpected one is a 400. The status
  * contract is `assertBodyExpectation` from `@maroonedsoftware/servercore`, shared with the Koa
  * adapter: 400 for an unexpected body, 411 for a missing required one, 415 for a disallowed
- * `Content-Type`, and 422 for a body the parser could not read.
+ * `Content-Type` or `Content-Encoding`, 413 for a body past its parser's `limit`, and 422 for one the
+ * parser could not make sense of.
  *
  * `GET`, `HEAD`, and `TRACE` are exempt from the 411: Fastify never parses a body for them, so a
  * body allow-list on such a route cannot be satisfied. A body sent to one is still a 400.

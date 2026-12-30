@@ -18,10 +18,11 @@ import { assertBodyExpectation, parseRouteBody, ServerKitBodyParser } from '@mar
  * @param contentTypes - Allowed MIME types (e.g. `['application/json', 'application/x-www-form-urlencoded']`).
  *   Use an empty array to disallow any request body.
  * @returns {@link ServerKitRouterMiddleware} that parses the body and sets `ctx.parsedBody`.
- * @throws HTTP 400 if body is present when no content types are allowed.
+ * @throws HTTP 400 if body is present when no content types are allowed, or it was cut short.
  * @throws HTTP 411 if body is required but missing.
- * @throws HTTP 415 if `Content-Type` is not in `contentTypes`.
- * @throws HTTP 422 if body is invalid or media type is unsupported.
+ * @throws HTTP 413 if body is larger than its parser's `limit`.
+ * @throws HTTP 415 if `Content-Type` is not in `contentTypes`, or its `Content-Encoding` is unsupported.
+ * @throws HTTP 422 if body cannot be parsed for any other reason.
  */
 export const bodyParserMiddleware = (contentTypes: string[]): ServerKitRouterMiddleware => {
   return async (ctx, next) => {

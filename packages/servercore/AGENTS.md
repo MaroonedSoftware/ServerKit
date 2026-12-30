@@ -59,7 +59,7 @@ plus `@hapi/bourne`, `inflation`, `injectkit`, `luxon`, `qs`, `rate-limiter-flex
 | `ServerKitBodySource`                  | type           | `IncomingMessage \| { req: IncomingMessage }`                                                  | A Koa ctx satisfies the second shape.                                                       |
 | `BodyGateRequest`                      | interface      | `{ length: number; chunked?: boolean; type: string; is(types: string[]) }`                     | Structural input for the gate.                                                              |
 | `assertBodyExpectation`                | function       | `(request: BodyGateRequest, contentTypes: string[]) => boolean`                                | 400 unexpected body / 411 missing / 415 not allowed. `true` means "parse now".              |
-| `parseRouteBody`                       | function       | `(parser: ServerKitBodyParser, source: ServerKitBodySource) => Promise<ServerKitParserResult>` | Rethrows `HttpError`; anything else becomes 422.                                            |
+| `parseRouteBody`                       | function       | `(parser: ServerKitBodyParser, source: ServerKitBodySource) => Promise<ServerKitParserResult>` | Rethrows `HttpError`; a read failure keeps its 400/413/415; anything else becomes 422.      |
 | `JsonParser` / `JsonParserOptions`     | class          | —                                                                                              | `@hapi/bourne`, strict by default, options can carry a `reviver`; none by default.          |
 | `TextParser` / `TextParserOptions`     | class          | —                                                                                              | —                                                                                           |
 | `FormParser` / `FormParserOptions`     | class          | —                                                                                              | Uses `qs`.                                                                                  |
@@ -149,7 +149,7 @@ if (assertBodyExpectation({ length, chunked, type, is: types => typeis(req, type
   `signal` call `server.close()`. Do not reimplement the hook ordering or the shutdown drain.
 - Call `renderError` for every error response. Never re-derive which details reach the client.
 - Enforce a route's body contract with `assertBodyExpectation` before `parseRouteBody`, so the
-  400/411/415/422 statuses stay identical across adapters.
+  400/411/413/415/422 statuses stay identical across adapters.
 - Pass a raw `IncomingMessage` (or an object carrying it as `req`) to `ServerKitBodyParser.parse`.
 - Keep `SseContext` structural: supply `hijack` from a framework that needs one and let the
   stream own `res` afterwards.
@@ -226,7 +226,7 @@ Invariants a change must not break:
 - `renderError`'s three-way split (`HttpError` / `ServerkitError` / `Error`) is a security
   boundary shared with `@maroonedsoftware/policies`' `assert`. Changing which payload reaches
   the client is a security change.
-- The body gate's status contract (400 / 411 / 415 / 422) is what both adapters promise.
+- The body gate's status contract (400 / 411 / 413 / 415 / 422) is what both adapters promise.
 - Signature comparison must stay constant-time (`timingSafeEqual`), and the secret must never
   reach `details` or the response.
 - `signRequestBody` and `DefaultSignaturePolicy` compute the HMAC through the same
