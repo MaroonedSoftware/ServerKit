@@ -165,13 +165,14 @@ socket address. Behind a load balancer that is the proxy, so every client shares
 bucket. Turn on Fastify's proxy support to read the forwarded address instead:
 
 ```typescript
-new ServerKitServerBuilder({ fastify: { trustProxy: true } });
+new ServerKitServerBuilder({ fastify: { trustProxy: 1 } }); // the number of proxies in front of the app
 ```
 
 This is off by default deliberately. If nothing in front of the app strips `X-Forwarded-For`, any
 caller can set it and take a fresh rate-limit bucket per request, so enable it only when a proxy
-you control sets the header. `trustProxy` also accepts an address, a subnet, a list, or a hop
-count when you need to be specific about which proxies to believe.
+you control sets the header. `trustProxy` also accepts an address, a subnet, or a list. Avoid
+`true` unless the outermost proxy replaces the header: it takes the first address in it, which is
+the caller's to write when the proxy only appends.
 
 ### Body parsing
 

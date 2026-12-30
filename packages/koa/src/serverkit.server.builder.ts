@@ -10,6 +10,27 @@ import { ServerKitRouterType } from './serverkit.router.js';
 
 export { DEFAULT_SHUTDOWN_GRACE_MS, type ServerKitStartOptions } from '@maroonedsoftware/servercore';
 
+/** Options for {@link ServerKitServerBuilder}. */
+export interface ServerKitKoaOptions {
+  /**
+   * Trust the forwarded headers of a proxy in front of the app: `ctx.ip`, and with it the rate
+   * limiter's default bucket and the session device, comes from {@link proxyIpHeader}, `ctx.host`
+   * from `X-Forwarded-Host`, and `ctx.protocol` from `X-Forwarded-Proto`. Off by default, because a
+   * caller can send those headers too: enable it only when every request comes through a proxy you
+   * control that sets them.
+   */
+  proxy?: boolean;
+  /** Header the client address is read from when {@link proxy} is on. Defaults to `X-Forwarded-For`. */
+  proxyIpHeader?: string;
+  /**
+   * How many proxies append to {@link proxyIpHeader} before the app reads it. The client address is
+   * taken this many entries from the end, since anything before that was sent by the caller. Defaults
+   * to `1` when {@link proxy} is on. `0` takes the first entry however many there are, which is safe
+   * only when the outermost proxy replaces the header instead of appending to it.
+   */
+  maxIpsCount?: number;
+}
+
 /**
  * Fluent builder that wires an InjectKit-backed Koa server through its full lifecycle:
  * dependency registration, body-parser setup, middleware and route mounting, listening, and
@@ -48,9 +69,13 @@ const requestLogMeta = (ctx: ServerKitContext): Record<string, unknown> => ({
 export class ServerKitServerBuilder extends ServerKitServerBuilderBase {
   private readonly server: Koa;
 
-  constructor() {
+  /**
+   * @param options - How Koa reads the client address behind a proxy; see {@link ServerKitKoaOptions}.
+   */
+  constructor(options: ServerKitKoaOptions = {}) {
     super();
-    this.server = new Koa();
+    const { proxy, proxyIpHeader, maxIpsCount = proxy ? 1 : undefined } = options;
+    this.server = new Koa({ proxy, proxyIpHeader, maxIpsCount });
   }
 
   /**

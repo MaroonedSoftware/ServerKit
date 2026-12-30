@@ -2,7 +2,7 @@ import { ServerKitMiddleware } from '../../serverkit.middleware.js';
 import { Container } from 'injectkit';
 import { errorMiddleware } from './error.middleware.js';
 import { serverKitContextMiddleware } from './serverkit.context.middleware.js';
-import { RateLimiter, rateLimiterMiddleware } from './rate.limiter.middleware.js';
+import { RateLimiter, rateLimiterMiddleware, RateLimiterMiddlewareOptions } from './rate.limiter.middleware.js';
 import { corsMiddleware } from './cors.middleware.js';
 import { authenticationMiddleware, AuthenticationMiddlewareOptions } from './authentication.middleware.js';
 
@@ -12,6 +12,8 @@ import { authenticationMiddleware, AuthenticationMiddlewareOptions } from './aut
 export interface ServerKitDefaultMiddlewareOptions {
   /** Forwarded to {@link authenticationMiddleware}, e.g. to whitelist anonymous paths. */
   authentication?: AuthenticationMiddlewareOptions;
+  /** Forwarded to {@link rateLimiterMiddleware}, e.g. to choose the bucket. Used only when a {@link RateLimiter} is registered. */
+  rateLimiter?: RateLimiterMiddlewareOptions;
 }
 
 /**
@@ -31,7 +33,7 @@ export const serverKitDefaultMiddleware = (container: Container, options?: Serve
 
   if (container.hasRegistration(RateLimiter)) {
     const rateLimiter = container.get(RateLimiter);
-    middlewares.push(rateLimiterMiddleware(rateLimiter));
+    middlewares.push(rateLimiterMiddleware(rateLimiter, options?.rateLimiter));
   }
 
   middlewares.push(corsMiddleware({ exposeHeaders: ['WWW-Authenticate'] }));

@@ -112,4 +112,13 @@ describe('rateLimiterMiddleware', () => {
     await middleware(otherCtx, next);
     expect(nextCalled).toBe(true);
   });
+
+  it('counts against the given key instead of the IP address', async () => {
+    const middleware = rateLimiterMiddleware(new RateLimiterMemory({ points: 1, duration: 60 }), { key: ctx => ctx.path });
+    const request = (ip: string, path: string) => middleware({ ip, path } as unknown as ServerKitContext, mockNext);
+
+    await request('10.0.0.1', '/a');
+    await expect(request('10.0.0.2', '/a')).rejects.toMatchObject({ statusCode: 429 });
+    await expect(request('10.0.0.1', '/b')).resolves.toBeUndefined();
+  });
 });

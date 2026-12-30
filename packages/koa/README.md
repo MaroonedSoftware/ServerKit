@@ -35,7 +35,7 @@ package.
 - **serverKitContextMiddleware** — Populates context with scoped container, logger, and request/correlation IDs; registers the live context against the `ServerKitContext` injection token so request-scoped services can inject it. The scoped container is disposed when the response closes, releasing any scoped services that implement a dispose protocol
 - **corsMiddleware** — CORS headers with `'*'`, string, or RegExp origin matching
 - **errorMiddleware** — Central error handler; maps HTTP errors to status/body, 404 for unmatched routes, 500 for unknown errors
-- **rateLimiterMiddleware** — Per-IP rate limiting via `rate-limiter-flexible` (429 when exceeded)
+- **rateLimiterMiddleware** — Rate limiting per IP, or per key you choose, via `rate-limiter-flexible` (429 when exceeded)
 - **authenticationMiddleware** — Resolves the `Authorization` header via `AuthenticationSchemeHandler` and populates `ctx.authenticationSession`; `anonymousPaths` whitelists public routes that skip the scheme handler entirely
 - **bodyParserMiddleware** — Parses JSON, form, text, multipart, or raw body by allowed content types
 - **defaultParserMappings** — Pre-built MIME-subtype-to-parser map (JSON, form, text, multipart, and binary types) for use with `bodyParserMiddleware` and `ServerKitServerBuilder`
@@ -120,6 +120,19 @@ import { RateLimiterMemory } from 'rate-limiter-flexible';
 
 registry.register(RateLimiter).useInstance(new RateLimiterMemory({ points: 10, duration: 1 }));
 ```
+
+### Running behind a proxy
+
+`ctx.ip` is the socket address, and it is what the rate limiter counts by. Behind a load balancer that is the balancer, so every client shares one bucket. Tell the builder about the proxy to read the forwarded address instead:
+
+```typescript
+new ServerKitServerBuilder({ proxy: true }); // one proxy, X-Forwarded-For
+new ServerKitServerBuilder({ proxy: true, maxIpsCount: 2 }); // a CDN in front of a load balancer
+```
+
+This is off by default: if nothing you control sets the header, any caller can. `maxIpsCount` is how many proxies append to it, 1 unless you say otherwise, and the client address is that many entries from the end. Koa's own default of 0 takes the first entry, which the caller can write unless the outermost proxy replaces the header. `proxyIpHeader` names a different header. With `proxy` on, Koa also believes `X-Forwarded-Host` and `X-Forwarded-Proto`.
+
+To count by something else, pass a key, such as the address and path together: ``serverKitDefaultMiddleware(container, { rateLimiter: { key: ctx => `${ctx.ip}:${ctx.path}` } })``. Do not key on a header the caller chooses.
 
 ### Route handlers with ServerKitContext
 
@@ -384,16 +397,16 @@ await builder.setup(config, logger, modules, parserMappings);
 
 ### Middleware
 
-| Middleware                              | Description                                                                                                                                                                                                                                                |
-| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `serverKitContextMiddleware(container)` | Sets `ctx.container`, `ctx.logger`, IDs; sets `X-Correlation-Id`, `X-Request-Id` response headers                                                                                                                                                          |
-| `corsMiddleware(options?)`              | CORS via `@koa/cors`; `origin`: `'*'`, string, or `(string \| RegExp)[]`                                                                                                                                                                                   |
-| `errorMiddleware()`                     | Catches errors, maps HTTP errors to status/body, 404/500, emits app events                                                                                                                                                                                 |
-| `rateLimiterMiddleware(rateLimiter)`    | Consumes one token per request by IP; throws 429 when exceeded                                                                                                                                                                                             |
-| `authenticationMiddleware()`            | Resolves `Authorization` header via `AuthenticationSchemeHandler`; populates `ctx.authenticationSession`                                                                                                                                                   |
-| `bodyParserMiddleware(contentTypes)`    | Parses body by allowed MIME types; throws 400/411/413/415/422 on invalid input                                                                                                                                                                             |
-| `requireSignature(optionsKey)`          | Verifies HMAC of `ctx.rawBody` against a request header; throws 401 on mismatch                                                                                                                                                                            |
-| `requirePolicy(options?)`               | Throws 401 when the session is invalid; otherwise asserts `options.policy` (default `'auth.session.mfa.satisfied'`) via `PolicyService`, which throws 403 with policy-supplied details/headers on deny. Pass `{ policy: false }` to skip the policy check. |
+| Middleware                                     | Description                                                                                                                                                                                                                                                |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `serverKitContextMiddleware(container)`        | Sets `ctx.container`, `ctx.logger`, IDs; sets `X-Correlation-Id`, `X-Request-Id` response headers                                                                                                                                                          |
+| `corsMiddleware(options?)`                     | CORS via `@koa/cors`; `origin`: `'*'`, string, or `(string \| RegExp)[]`                                                                                                                                                                                   |
+| `errorMiddleware()`                            | Catches errors, maps HTTP errors to status/body, 404/500, emits app events                                                                                                                                                                                 |
+| `rateLimiterMiddleware(rateLimiter, options?)` | Consumes one token per request by `ctx.ip`, or by `options.key(ctx)`; throws 429 when exceeded                                                                                                                                                             |
+| `authenticationMiddleware()`                   | Resolves `Authorization` header via `AuthenticationSchemeHandler`; populates `ctx.authenticationSession`                                                                                                                                                   |
+| `bodyParserMiddleware(contentTypes)`           | Parses body by allowed MIME types; throws 400/411/413/415/422 on invalid input                                                                                                                                                                             |
+| `requireSignature(optionsKey)`                 | Verifies HMAC of `ctx.rawBody` against a request header; throws 401 on mismatch                                                                                                                                                                            |
+| `requirePolicy(options?)`                      | Throws 401 when the session is invalid; otherwise asserts `options.policy` (default `'auth.session.mfa.satisfied'`) via `PolicyService`, which throws 403 with policy-supplied details/headers on deny. Pass `{ policy: false }` to skip the policy check. |
 
 ### Parser options
 

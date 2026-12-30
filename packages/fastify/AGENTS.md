@@ -224,11 +224,12 @@ follow the snippets here rather than translating the Koa skills, which describe 
   validation at `setup`. Inject it only into scoped or transient services.
 - **The scoped container is disposed on `reply.raw` `close`, not `onResponse`.** Resolving from
   `request.container` after the response has closed throws. Resolve before responding.
-- **Behind a proxy, set `fastify: { trustProxy: true }`.** `request.ipAddress` and the rate
+- **Behind a proxy, set `fastify: { trustProxy: 1 }`** (the number of proxies). `request.ipAddress` and the rate
   limiter's bucket key are both Fastify's `request.ip`, which is the socket address unless
   `trustProxy` is set. Behind a load balancer that means every client shares one bucket. It is off
   by default on purpose: trusting `X-Forwarded-For` when nothing strips it lets any caller spoof
   its address and evade rate limiting, so enable it only when a proxy you control sets the header.
+  `true` believes the first address in it, so it is safe only when that proxy replaces the header.
 - **`corsPlugin` passes `origin` to `@fastify/cors` unchanged**, so its semantics apply: a fixed
   string is sent verbatim on every response, while an array or RegExp reflects the caller's origin
   only when it matches. With no `origin` the header is a literal `*`.
