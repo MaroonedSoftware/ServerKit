@@ -703,7 +703,11 @@ export class RecoveryOrchestrator {
 
     switch (action.kind) {
       case 'resetPassword': {
-        await this.passwordFactorService.changePassword(actorId, action.newPassword);
+        // `revokeExistingSessions` below does the revoking, so it is counted and given the `recovery`
+        // reason. With no session service here, leave it to the password service, which may have one.
+        await this.passwordFactorService.changePassword(actorId, action.newPassword, {
+          revokeSessions: this.authenticationSessionService === undefined,
+        });
         await this.passwordFactorService.clearRateLimit(actorId);
         await this.revokeExistingSessions(actorId, 'resetPassword');
         break;
