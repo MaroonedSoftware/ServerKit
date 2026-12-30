@@ -694,6 +694,8 @@ An actor has at most one open authenticator setup and one open passkey setup. Ev
 - **With a `binding`** (an opaque string such as a digest of the session token): a call with the same binding resumes the open setup; a call with another binding, or with none, supersedes it and issues a fresh secret. Only the binding's SHA-256 is cached.
 - **Without a binding**, only a caller naming the setup by its own `registrationId` resumes it (and only a setup started without a binding). An id-less call with no binding always gets a fresh secret and `alreadyRegistered: false`.
 
+A registration completes once. For email, phone, authenticator, and passkey factors alike, a valid proof spends the registration before the factor is created: of two concurrent completions one creates a factor and the other is refused (HTTP 404, or 401 for a passkey). If your repository's `createFactor` then fails, the user starts a new registration.
+
 Completion takes the same binding as its last argument: `createAuthenticatorFactorFromRegistration(actorId, registrationId, code, binding)` and `createFidoFactorFromRegistration(actorId, registrationId, credential, binding)`. A setup started with a binding is refused with HTTP 400 `{ binding: 'invalid binding' }` when the binding is missing or different, before the code or attestation is checked. A setup started without one, including one cached by a release that had no bindings, completes as before.
 
 Before this, an id-less start returned the open setup's secret to any session on the account. That is no longer the default and there is no option to restore it: a flow that relied on it to re-show the QR code passes a binding instead.

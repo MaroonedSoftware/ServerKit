@@ -446,6 +446,9 @@ checks belong to the app:
   `createAuthenticatorFactorFromRegistration` / `createFidoFactorFromRegistration`, which refuse a
   mismatch with a 400. Do not mint your own ids or touch the `*_factor_registration_{actorId}`
   cache key to get this; it is internal.
+- **Registration completion spends the registration before calling `createFactor`.** So one
+  registration never creates two factors. A `createFactor` that throws leaves nothing to retry:
+  start a new registration.
 - **`completeMfa` checks eligibility twice, on purpose.** The method (and, for an authenticator
   proof, the `methodId`) is checked before the proof reaches a factor service, so an ineligible
   proof cannot spend the single-use sub-challenge behind it; the full `methodId` check runs again

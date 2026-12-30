@@ -275,6 +275,10 @@ export class AuthenticatorFactorService {
    * binding. One started without a binding, including one cached by a release
    * that had no bindings, completes whatever `binding` is passed.
    *
+   * A right code spends the registration before the factor is created, so concurrent
+   * completions create one factor and the rest get a 404. If creating the factor then
+   * fails, the user starts a new registration.
+   *
    * @param actorId        - The actor completing the registration (must match the
    *   actor that initiated it).
    * @param registrationId - The registration reference from {@link registerAuthenticatorFactor}.
@@ -309,6 +313,12 @@ export class AuthenticatorFactorService {
       throw unauthorizedError('Bearer error="invalid_code"');
     }
 
+    // The take is the arbiter: of two concurrent completions, only one creates a factor.
+    if ((await this.cache.take(this.getRegistrationKey(registrationId))) === null) {
+      throw httpError(404).withDetails({ registrationId: 'not found' });
+    }
+    await this.clearActorPointer(payload.actorId, registrationId);
+
     const factor = await this.authenticatorFactorRepository.createFactor(actorId, {
       ...payload.otpOptions,
       // The enrolment code is spent, so an HOTP factor starts at the one after it.
@@ -316,9 +326,6 @@ export class AuthenticatorFactorService {
       secretHash: payload.secretHash,
       label: payload.label,
     });
-
-    await this.cache.delete(this.getRegistrationKey(registrationId));
-    await this.clearActorPointer(payload.actorId, registrationId);
 
     // `privilege`: a new second factor raises the assurance every future session
     // can reach.

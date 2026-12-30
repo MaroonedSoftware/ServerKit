@@ -7,15 +7,18 @@ import type { PolicyService } from '@maroonedsoftware/policies';
 import type { CacheProvider } from '@maroonedsoftware/cache';
 import { Duration, DateTime } from 'luxon';
 
-const makeCacheProvider = () =>
-  ({
+const makeCacheProvider = () => {
+  const provider = {
     get: vi.fn().mockResolvedValue(null),
     set: vi.fn().mockResolvedValue(undefined),
     update: vi.fn().mockResolvedValue(undefined),
     add: vi.fn().mockResolvedValue(true),
     delete: vi.fn().mockResolvedValue(null),
-    take: vi.fn().mockResolvedValue(null),
-  }) as unknown as CacheProvider;
+    // Finds whatever a test stubs `get` with.
+    take: vi.fn((key: string) => provider.get(key)),
+  };
+  return provider as unknown as CacheProvider;
+};
 
 // A stateful in-memory cache, needed to exercise attempt counting that persists across verify calls.
 const makeStatefulCache = (initial: Record<string, string> = {}) => {
@@ -317,7 +320,7 @@ describe('EmailFactorService', () => {
 
       await service.createEmailFactorFromRegistration('actor-1', 'reg-id-1', '123456');
 
-      expect(cache.delete).toHaveBeenCalledWith('email_factor_registration_reg-id-1');
+      expect(cache.take).toHaveBeenCalledWith('email_factor_registration_reg-id-1');
       expect(cache.delete).toHaveBeenCalledWith('email_factor_registration_user@example.com');
     });
   });
