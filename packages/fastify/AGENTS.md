@@ -66,12 +66,12 @@ plus `fastify-plugin`, `injectkit`, and `type-is`.
 
 ### Route guards
 
-| Export                    | Kind      | Shape                                                                                                        | Notes                                                                                                                                                 |
-| ------------------------- | --------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `requirePolicy`           | function  | `(options?: RequirePolicyOptions) => preHandlerAsyncHookHandler`                                             | 401 on an invalid session; then asserts a policy (403 on deny). Default `MFA_SATISFIED_POLICY`; `false` skips the policy. Also usable in `onRequest`. |
-| `RequirePolicyOptions`    | interface | `{ policy?: string \| false }`                                                                               | —                                                                                                                                                     |
-| `requireSignature`        | function  | `<TOptions = SignatureOptions>(optionsKey, options?: RequireSignatureOptions) => preHandlerAsyncHookHandler` | Reads `SignatureOptions` from `AppConfig` by key; asserts with 401. Needs `request.rawBody`, so the route's `config.body` must allow the payload.     |
-| `RequireSignatureOptions` | type      | `{ policy?: string }`                                                                                        | Default `REQUIRE_SIGNATURE_POLICY`.                                                                                                                   |
+| Export                    | Kind      | Shape                                                                                                        | Notes                                                                                                                                             |
+| ------------------------- | --------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `requirePolicy`           | function  | `(options?: RequirePolicyOptions) => onRequestAsyncHookHandler`                                              | 401 on an invalid session; then asserts a policy (403 on deny). Default `MFA_SATISFIED_POLICY`; `false` skips the policy. Goes in `onRequest`.    |
+| `RequirePolicyOptions`    | interface | `{ policy?: string \| false }`                                                                               | —                                                                                                                                                 |
+| `requireSignature`        | function  | `<TOptions = SignatureOptions>(optionsKey, options?: RequireSignatureOptions) => preHandlerAsyncHookHandler` | Reads `SignatureOptions` from `AppConfig` by key; asserts with 401. Needs `request.rawBody`, so the route's `config.body` must allow the payload. |
+| `RequireSignatureOptions` | type      | `{ policy?: string }`                                                                                        | Default `REQUIRE_SIGNATURE_POLICY`.                                                                                                               |
 
 ### SSE
 
@@ -128,7 +128,7 @@ import { ServerKitServerBuilder, requirePolicy } from '@maroonedsoftware/fastify
 import type { FastifyPluginAsync } from 'fastify';
 
 const invoiceRoutes: FastifyPluginAsync = async app => {
-  app.post('/invoices', { config: { body: ['application/json'] }, preHandler: [requirePolicy()] }, async request => {
+  app.post('/invoices', { config: { body: ['application/json'] }, onRequest: [requirePolicy()] }, async request => {
     const body = await parseAndValidate(request.body, CreateInvoice);
     return request.container.get(InvoiceService).create(body);
   });
@@ -174,8 +174,10 @@ follow the snippets here rather than translating the Koa skills, which describe 
 - Write routes as Fastify plugins (`async app => { app.get(...) }`) and pass them to
   `setupRoutes`, mounting under a prefix with `{ plugin, prefix }`. Use `builder.app` only for
   third-party Fastify plugins.
-- Put guards in a route's `preHandler` array, in order. Use `onRequest` instead when the request
-  must be rejected before its body is read.
+- Put `requirePolicy` in a route's `onRequest` array, so a refused caller is answered before the body
+  is read. Put `requireSignature`, and any guard of yours that reads `request.body` or
+  `request.rawBody`, in `preHandler`. `bodyParserPlugin` logs a warning at startup for a route that
+  accepts a body and has `requirePolicy` in a later phase.
 - Always pass `signal: builder.lifecycleSignal` to `openSseReply` and `serverFeedRoutes`, and
   register cleanup with `stream.onClose(...)` for every timer and subscription an SSE handler
   creates. Never `send` on a reply after `openSseReply`.
@@ -189,8 +191,9 @@ follow the snippets here rather than translating the Koa skills, which describe 
 ## Gotchas
 
 - **Fastify runs the request pipeline in fixed phases**: `onRequest` → parsing → `preValidation`
-  → `preHandler` → handler. ServerKit's server plugins install `onRequest` hooks and its route
-  guards are `preHandler` hooks, so a guard can never run before a server plugin. A hook
+  → `preHandler` → handler. ServerKit's server plugins install `onRequest` hooks on the server, and
+  Fastify runs those before a route's own `onRequest` hooks, so a guard never runs before a server
+  plugin. A hook
   registered on `builder.app` after `setupPlugins` still runs after the context hook.
 - **A route without `config.body` rejects every body with 400**, including a route added directly
   on `builder.app`. Declaring a `schema.body` without it fails the request with a 500 naming the
@@ -282,6 +285,7 @@ src/
   hooks/                       require.policy, require.signature (route guards)
   sse/sse.reply.ts             openSseReply
   serverfeed.ts                Subpath entry for ./serverfeed
+  hooks/policy.guards.ts            the guards requirePolicy returned, for bodyParserPlugin's warning (internal)
   serverfeed/server.feed.routes.ts  serverFeedRoutes
   zod.ts                       Subpath entry for ./zod
   zod/                         zod.plugin, zod.validator.compiler, zod.serializer.compiler,

@@ -102,7 +102,7 @@ Fastify server builder, plugin stack, request context, body parsing, zod schemas
 - The Fastify counterpart of the Koa package, sharing `ServerCore`
 - Request context on `FastifyRequest` with a request-scoped DI container
 - Error rendering, context, CORS, rate limiting, and authentication as an ordered plugin stack
-- Routes are plain Fastify plugins; guards are hook handlers in a route's `preHandler`
+- Routes are plain Fastify plugins; guards are hook handlers in a route's `onRequest`
 - Body parsing through ServerKit's parsers, gated by each route's `config.body`
 - Fastify's logging bridged onto the ServerKit `Logger`, sharing one request id
 - Optional `/zod` subpath wiring Zod schemas into Fastify's validator and serializer

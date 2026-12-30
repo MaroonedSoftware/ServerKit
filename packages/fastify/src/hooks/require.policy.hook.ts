@@ -1,7 +1,8 @@
 import { invalidAuthenticationSession, MFA_SATISFIED_POLICY } from '@maroonedsoftware/authentication';
 import { PolicyService } from '@maroonedsoftware/policies';
 import { unauthorizedError } from '@maroonedsoftware/errors';
-import type { preHandlerAsyncHookHandler } from 'fastify';
+import type { onRequestAsyncHookHandler } from 'fastify';
+import { policyGuards } from './policy.guards.js';
 
 /**
  * Options for {@link requirePolicy}.
@@ -37,9 +38,12 @@ export interface RequirePolicyOptions {
  *   only needs to be valid).
  * - Otherwise lets the request through.
  *
+ * Put it in a route's `onRequest`, so a caller it refuses is answered before the body is read. It
+ * works in `preHandler` too, but only after the whole body has been received, parsed, and validated;
+ * `bodyParserPlugin` logs a warning at startup for a route that does that.
+ *
  * @param options - Optional. Defaults to `{ policy: MFA_SATISFIED_POLICY }`.
- * @returns A Fastify hook handler to put in a route's `preHandler` (or `onRequest`, to reject
- *   before the body is read).
+ * @returns A Fastify hook handler to put in a route's `onRequest`.
  * @throws {HttpError} 401 when the session is invalid.
  * @throws {HttpError} 403 when the policy denies (with `details`, `headers`,
  *   and `internalDetails` populated by the policy).
@@ -47,19 +51,19 @@ export interface RequirePolicyOptions {
  * @example
  * ```typescript
  * // Default MFA gate
- * app.get('/profile', { preHandler: [requirePolicy()] }, handler);
+ * app.get('/profile', { onRequest: [requirePolicy()] }, handler);
  *
  * // AAL2 step-up gate
- * app.post('/admin/dangerous', { preHandler: [requirePolicy({ policy: 'auth.session.assurance.level' })] }, handler);
+ * app.post('/admin/dangerous', { onRequest: [requirePolicy({ policy: 'auth.session.assurance.level' })] }, handler);
  *
  * // Authenticated-only (no policy)
- * app.post('/mfa/enroll', { preHandler: [requirePolicy({ policy: false })] }, handler);
+ * app.post('/mfa/enroll', { onRequest: [requirePolicy({ policy: false })] }, handler);
  * ```
  */
-export const requirePolicy = (options: RequirePolicyOptions = {}): preHandlerAsyncHookHandler => {
+export const requirePolicy = (options: RequirePolicyOptions = {}): onRequestAsyncHookHandler => {
   const policy = options.policy === undefined ? MFA_SATISFIED_POLICY : options.policy;
 
-  return async request => {
+  const guard: onRequestAsyncHookHandler = async request => {
     const session = request.authenticationSession;
 
     if (session === invalidAuthenticationSession) {
@@ -71,4 +75,6 @@ export const requirePolicy = (options: RequirePolicyOptions = {}): preHandlerAsy
       await policyService.assert(policy, { session });
     }
   };
+  policyGuards.add(guard);
+  return guard;
 };

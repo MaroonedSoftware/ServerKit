@@ -55,7 +55,7 @@ import { ServerKitServerBuilder, requirePolicy } from '@maroonedsoftware/fastify
 import type { FastifyPluginAsync } from 'fastify';
 
 const invoiceRoutes: FastifyPluginAsync = async app => {
-  app.post('/invoices', { config: { body: ['application/json'] }, preHandler: [requirePolicy()] }, async request => {
+  app.post('/invoices', { config: { body: ['application/json'] }, onRequest: [requirePolicy()] }, async request => {
     const body = await parseAndValidate(request.body, CreateInvoice);
     return request.container.get(InvoiceService).create(body);
   });
@@ -92,7 +92,9 @@ encapsulated and its hooks would never run.
 ### Routes
 
 A route plugin is an ordinary Fastify plugin. Guards are Fastify hook handlers listed in the
-route's `preHandler`, in order, and throwing an `HttpError` rejects the request. Route plugins are
+route's options, in order, and throwing an `HttpError` rejects the request. Put `requirePolicy` in
+`onRequest`, so a caller it refuses is answered before the body is read. A guard that needs the body,
+such as `requireSignature`, goes in `preHandler`. Route plugins are
 encapsulated, so a hook one adds applies only to its own routes:
 
 ```typescript
@@ -104,7 +106,8 @@ const adminRoutes: FastifyPluginAsync = async app => {
 builder.setupRoutes([{ plugin: adminRoutes, prefix: '/admin' }]);
 ```
 
-Use `onRequest` rather than `preHandler` when a request must be rejected before its body is read.
+A route that accepts a body and has `requirePolicy` in `preValidation` or `preHandler` still works,
+and logs a warning at startup.
 
 ### Logging
 
@@ -127,8 +130,8 @@ there still carry the ServerKit context once `setupPlugins` has run.
 ```typescript
 builder.setupPlugins(container => serverKitDefaultPlugins(container, { authentication: { anonymousPaths: ['/health', /^\/public\//] } }));
 
-app.get('/profile', { preHandler: [requirePolicy()] }, handler); // default 'auth.session.mfa.satisfied' gate
-app.post('/mfa/enroll', { preHandler: [requirePolicy({ policy: false })] }, handler); // valid session only
+app.get('/profile', { onRequest: [requirePolicy()] }, handler); // default 'auth.session.mfa.satisfied' gate
+app.post('/mfa/enroll', { onRequest: [requirePolicy({ policy: false })] }, handler); // valid session only
 app.post('/webhooks/github', { config: { body: ['application/json'] }, preHandler: [requireSignature('webhook')] }, handler);
 ```
 

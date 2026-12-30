@@ -30,7 +30,8 @@ export type RequireSignatureOptions = {
  * @typeParam TOptions - Shape of the config resolved from `AppConfig`; defaults to {@link SignatureOptions}.
  * @param optionsKey - Key used to retrieve the options (`TOptions`) from `AppConfig` via `getAs`.
  * @param opts - Optional. {@link RequireSignatureOptions} configuring the guard.
- * @returns A Fastify hook handler to put in a route's `preHandler`.
+ * @returns A Fastify hook handler to put in a route's `preHandler`. It cannot run in `onRequest`,
+ *   because the body it verifies has not been read yet.
  *
  * @example
  * ```typescript

@@ -270,11 +270,11 @@ router.post('/mcp', bodyParserMiddleware(['application/json']), requirePolicy({ 
 });
 ```
 
-**Fastify.** Accepted content types go in the route's `config.body`, guards in `preHandler`, and the
+**Fastify.** Accepted content types go in the route's `config.body`, `requirePolicy` in `onRequest`, and the
 parsed payload is on `request.body`.
 
 ```typescript
-app.post('/mcp', { config: { body: ['application/json'] }, preHandler: [requirePolicy({ policy: false })] }, async (request, reply) => {
+app.post('/mcp', { config: { body: ['application/json'] }, onRequest: [requirePolicy({ policy: false })] }, async (request, reply) => {
   const dispatcher = request.container.get(McpDispatcher);
   const context = createMcpRequestContext({
     requestId: request.requestId,

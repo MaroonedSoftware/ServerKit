@@ -216,7 +216,7 @@ module hooks behave identically on either. Pick one adapter per server.
 Only the composition root is shared. Above it the two diverge, so a Koa snippet is **not** a
 Fastify snippet with the import swapped. Koa mounts `(ctx, next)` middleware and a
 `ServerKitRouter`; Fastify registers ordered plugins through `setupPlugins`, routes as Fastify
-plugins, guards as `preHandler` hooks, and a route's accepted content types in `config.body`. The
+plugins, guards as `onRequest` hooks, and a route's accepted content types in `config.body`. The
 snippet below is Koa. For Fastify, follow the canonical usage in
 [fastify/AGENTS.md](./packages/fastify/AGENTS.md) rather than translating this one.
 
