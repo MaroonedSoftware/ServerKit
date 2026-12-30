@@ -238,11 +238,12 @@ JSON Schema cannot express, such as `z.date()`, fails at boot rather than per re
 ```typescript
 import { serverFeedRoutes } from '@maroonedsoftware/fastify/serverfeed';
 
-builder.setupRoutes([serverFeedRoutes({ signal: builder.lifecycleSignal })]);
+builder.setupRoutes([serverFeedRoutes({ policy: 'ops.feed.read', signal: builder.lifecycleSignal })]);
 ```
 
-Mounts `GET /server/feed` (configurable via `path`), guarded by `requirePolicy` (`policy` to
-change or `false` for session-only), streaming the `ServerFeed` bus registered in DI (or one from
+Mounts `GET /server/feed` (configurable via `path`), guarded by `requirePolicy`. `policy` is
+required, because every subscriber sees the whole server's activity: name one only operators pass
+(`MFA_SATISFIED_POLICY` admits any user with two factors, `false` any session). Streams the `ServerFeed` bus registered in DI (or one from
 `resolveFeed`). Clients resume with `Last-Event-ID` or `?lastEventId=` and filter with
 `?source=a,b&kind=progress,status&level=warn&correlationId=…`. Requires the optional peer
 `@maroonedsoftware/serverfeed`.
@@ -283,7 +284,7 @@ change or `false` for session-only), streaming the `ServerFeed` bus registered i
 
 - `ServerKitRoutes` and `ServerKitRouteMount` for typing route plugins passed to `setupRoutes`.
 - `openSseReply(reply, options?)`; the SSE types and frame helpers are re-exported from servercore.
-- `@maroonedsoftware/fastify/serverfeed`: `serverFeedRoutes(options?)`, `ServerFeedRoutesOptions`,
+- `@maroonedsoftware/fastify/serverfeed`: `serverFeedRoutes(options)`, `ServerFeedRoutesOptions`,
   plus `handleServerFeed`, `ServerFeedContext`, and `serverFeedFilterFromQuery` re-exported from
   `@maroonedsoftware/servercore/serverfeed`.
 - `@maroonedsoftware/fastify/zod`: `zodPlugin(options?)`, `ZodPluginOptions`, `zodValidatorCompiler()`,

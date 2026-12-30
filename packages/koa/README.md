@@ -441,7 +441,7 @@ The server builder's graceful shutdown closes idle connections immediately and f
 `serverFeedRouter` takes the same option and forwards it:
 
 ```typescript
-builder.setupRoutes([serverFeedRouter({ signal: builder.lifecycleSignal })]);
+builder.setupRoutes([serverFeedRouter({ policy: 'ops.feed.read', signal: builder.lifecycleSignal })]);
 ```
 
 | Export                                         | Description                                                                                                                                                                                                                 |
@@ -470,17 +470,17 @@ import { ServerFeed } from '@maroonedsoftware/serverfeed';
 
 registry.register(ServerFeed).useInstance(new ServerFeed());
 
-// GET /server/feed, guarded by requirePolicy() (MFA gate by default).
-builder.setupRoutes([serverFeedRouter()]);
+// GET /server/feed. Every subscriber sees the whole server's activity, so name a policy only operators pass.
+builder.setupRoutes([serverFeedRouter({ policy: 'ops.feed.read' })]);
 ```
 
 Clients filter with `?source=render,llm&kind=progress,status&level=warn&correlationId=…` and drive their own reconnection with `Last-Event-ID`.
 
-| Export                                  | Description                                                                                                                                                                                                                                                      |
-| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `serverFeedRouter(options?)`            | Router with `GET /server/feed` (configurable `path`) guarded by `requirePolicy`. Options: `path`, `policy` (passed to `requirePolicy`; `false` for session-only), `resolveFeed` (defaults to `ctx.container.get(ServerFeed)`), plus the `openSseStream` options. |
-| `handleServerFeed(ctx, feed, options?)` | The lower-level handler, if you mount the route yourself.                                                                                                                                                                                                        |
-| `serverFeedFilterFromQuery(query)`      | Zero-dependency query→`ServerFeedFilter` parsing (shared with a JSON polling fallback).                                                                                                                                                                          |
+| Export                                  | Description                                                                                                                                                                                                                                                                |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `serverFeedRouter(options)`             | Router with `GET /server/feed` (configurable `path`) guarded by `requirePolicy`. Options: `path`, `policy` (required; passed to `requirePolicy`, `false` for session-only), `resolveFeed` (defaults to `ctx.container.get(ServerFeed)`), plus the `openSseStream` options. |
+| `handleServerFeed(ctx, feed, options?)` | The lower-level handler, if you mount the route yourself.                                                                                                                                                                                                                  |
+| `serverFeedFilterFromQuery(query)`      | Zero-dependency query→`ServerFeedFilter` parsing (shared with a JSON polling fallback).                                                                                                                                                                                    |
 
 ## License
 

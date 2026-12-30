@@ -145,13 +145,13 @@ and `RateLimiter` token are `servercore`'s and are re-exported here by name.
 
 ### `./serverfeed`
 
-| Export                      | Kind      | Shape                                                                            | Notes                                                                                 |
-| --------------------------- | --------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `serverFeedRouter`          | function  | `(options?: ServerFeedRouterOptions) => ServerKitRouterType`                     | Mounts `GET /server/feed` (configurable), guarded by `requirePolicy`.                 |
-| `ServerFeedRouterOptions`   | interface | `extends SseStreamOptions` with `{ path?, policy?, resolveFeed? }`               | `resolveFeed` defaults to `ctx.container.get(ServerFeed)`.                            |
-| `handleServerFeed`          | function  | `(ctx: ServerFeedContext, feed: ServerFeed, options?: SseStreamOptions) => void` | For mounting the handler on your own route. Re-exported from `servercore/serverfeed`. |
-| `ServerFeedContext`         | interface | `extends SseContext`                                                             | — Re-exported from `servercore/serverfeed`.                                           |
-| `serverFeedFilterFromQuery` | function  | `(query: Record<string, unknown>) => ServerFeedFilter`                           | — Re-exported from `servercore/serverfeed`.                                           |
+| Export                      | Kind      | Shape                                                                            | Notes                                                                                                                     |
+| --------------------------- | --------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `serverFeedRouter`          | function  | `(options: ServerFeedRouterOptions) => ServerKitRouterType`                      | Mounts `GET /server/feed` (configurable), guarded by `requirePolicy`. `policy` is required: name one only operators pass. |
+| `ServerFeedRouterOptions`   | interface | `extends SseStreamOptions` with `{ path?, policy?, resolveFeed? }`               | `resolveFeed` defaults to `ctx.container.get(ServerFeed)`.                                                                |
+| `handleServerFeed`          | function  | `(ctx: ServerFeedContext, feed: ServerFeed, options?: SseStreamOptions) => void` | For mounting the handler on your own route. Re-exported from `servercore/serverfeed`.                                     |
+| `ServerFeedContext`         | interface | `extends SseContext`                                                             | — Re-exported from `servercore/serverfeed`.                                                                               |
+| `serverFeedFilterFromQuery` | function  | `(query: Record<string, unknown>) => ServerFeedFilter`                           | — Re-exported from `servercore/serverfeed`.                                                                               |
 
 **Not exported:** `fakeSecurityMiddleware` (`src/middleware/server/fake.security.middleware.ts`) is
 absent from the barrel despite having tests. It injects a fixed `Authorization` header and logs a
@@ -191,7 +191,7 @@ SSE, wired to the lifecycle signal so shutdown can drain it:
 ```typescript
 import { serverFeedRouter } from '@maroonedsoftware/koa/serverfeed';
 
-builder.setupRoutes([serverFeedRouter({ signal: builder.lifecycleSignal })]);
+builder.setupRoutes([serverFeedRouter({ policy: 'ops.feed.read', signal: builder.lifecycleSignal })]);
 ```
 
 See [.claude/skills/koa-route](../../.claude/skills/koa-route) and

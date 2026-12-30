@@ -327,7 +327,7 @@ export abstract class ServerKitServerBuilderBase {
    * unwind or they hold `server.close()` open until the grace period force-closes them:
    *
    * ```typescript
-   * builder.setupRoutes([serverFeedRouter({ signal: builder.lifecycleSignal })]);
+   * builder.setupRoutes([serverFeedRouter({ policy: 'ops.feed.read', signal: builder.lifecycleSignal })]);
    * ```
    *
    * Available from construction, so routes can be wired before {@link setup} or {@link start}.

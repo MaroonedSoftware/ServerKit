@@ -1,8 +1,9 @@
+import { ServerkitError } from '@maroonedsoftware/errors';
 import { ServerFeed } from '@maroonedsoftware/serverfeed';
 import { handleServerFeed, type ServerFeedContext } from '@maroonedsoftware/servercore/serverfeed';
 import type { SseStreamOptions } from '@maroonedsoftware/servercore';
 import { ServerKitRouter, type ServerKitRouterType } from '../serverkit.router.js';
-import { requirePolicy, type RequirePolicyOptions } from '../middleware/router/require.policy.middleware.js';
+import { requirePolicy } from '../middleware/router/require.policy.middleware.js';
 import type { ServerKitContext } from '../serverkit.context.js';
 
 /**
@@ -20,10 +21,12 @@ export interface ServerFeedRouterOptions extends SseStreamOptions {
   /** Route path to mount the stream on. Default `'/server/feed'`. */
   path?: string;
   /**
-   * Policy passed to {@link requirePolicy} guarding the route. Defaults to the standard MFA
-   * gate; pass `false` to require only a valid session, or a policy name to swap the rule.
+   * Policy passed to {@link requirePolicy} guarding the route. Required, because the feed is one
+   * stream for the whole server and every subscriber sees all of it: name a policy only operators
+   * pass. `MFA_SATISFIED_POLICY` (from `@maroonedsoftware/authentication`) admits any user signed in
+   * with two factors, and `false` any valid session.
    */
-  policy?: RequirePolicyOptions['policy'];
+  policy: string | false;
   /** How to obtain the bus for a request. Defaults to `ctx.container.get(ServerFeed)`. */
   resolveFeed?: (ctx: ServerKitContext) => ServerFeed;
 }
@@ -41,18 +44,24 @@ function defaultResolveFeed(ctx: ServerKitContext): ServerFeed {
  *
  * @param options - Path, policy, bus resolver, and stream tuning; see {@link ServerFeedRouterOptions}.
  * @returns A router with the SSE route mounted, guarded by {@link requirePolicy}.
+ * @throws {ServerkitError} When no `policy` is given.
  *
  * @example
  * ```typescript
  * import { serverFeedRouter } from '@maroonedsoftware/koa/serverfeed';
- * builder.setupRoutes([serverFeedRouter()]);
+ * builder.setupRoutes([serverFeedRouter({ policy: 'ops.feed.read' })]);
  * ```
  */
-export function serverFeedRouter(options: ServerFeedRouterOptions = {}): ServerKitRouterType {
+export function serverFeedRouter(options: ServerFeedRouterOptions): ServerKitRouterType {
   const { path = '/server/feed', policy, resolveFeed = defaultResolveFeed, ...streamOptions } = options;
+
+  // The type requires it; this catches an untyped caller, whom `requirePolicy` would give its default.
+  if (policy === undefined) {
+    throw new ServerkitError('serverFeedRouter needs a policy: name one that only operators pass, or pass false to admit any valid session');
+  }
   const router = ServerKitRouter();
 
-  router.get(path, requirePolicy(policy === undefined ? {} : { policy }), async ctx => {
+  router.get(path, requirePolicy({ policy }), async ctx => {
     const feed = resolveFeed(ctx as unknown as ServerKitContext);
     handleServerFeed(ctx as unknown as ServerFeedContext, feed, streamOptions);
   });

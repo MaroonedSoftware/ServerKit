@@ -58,25 +58,25 @@ The SSE transport points the same way: it lives in `servercore` and the adapters
 
 ### `.` — the bus (`src/server.feed.ts`)
 
-| Export              | Kind      | Shape                                                                                | Notes                                                                 |
-| ------------------- | --------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------- |
-| `ServerFeedOptions` | interface | `{ bufferSize?: number; snapshotCap?: number; now?: () => number }`                  | Defaults 1000 / 500 / current time. Both are clamped to at least 1.   |
-| `ServerFeed`        | class     | `new ServerFeed(options?: ServerFeedOptions)`                                        | No DI decorator — register it as a value.                             |
-| `#publish`          | method    | `(input: ServerFeedEventInput) => ServerFeedEvent`                                   | Assigns `id` and, unless supplied, `ts`. Returns the completed event. |
-| `#progress`         | method    | `(source, correlationId, progress: ServerFeedProgress, message?) => ServerFeedEvent` | Level is `error` when `progress.status === 'failed'`, else `info`.    |
-| `#status`           | method    | `(source, correlationId, message, data?) => ServerFeedEvent`                         | `level: 'info'`, `kind: 'status'`.                                    |
-| `#log`              | method    | `(level, source, message, data?) => ServerFeedEvent`                                 | `kind: 'log'`. Used by the logger bridge.                             |
-| `#reportError`      | method    | `(source, err: unknown, correlationId?) => ServerFeedEvent`                          | Flattens an `Error` to its message, with `stack` in `data`.           |
-| `#heartbeat`        | method    | `(source, correlationId?, data?) => ServerFeedEvent`                                 | `level: 'debug'`, `kind: 'heartbeat'`. Never enters the snapshot map. |
-| `#onEvent`          | method    | `(filter: ServerFeedFilter, listener: (event) => void) => () => void`                | Returns an unsubscribe function.                                      |
-| `#replaySince`      | method    | `(lastId: number, filter?) => { events: ServerFeedEvent[]; gap: boolean }`           | `gap` means the caller missed already-evicted events.                 |
-| `#snapshot`         | method    | `(filter?) => ServerFeedEvent[]`                                                     | Latest `progress`/`status`/`error` per `${source}:${correlationId}`.  |
+| Export              | Kind      | Shape                                                                                | Notes                                                                            |
+| ------------------- | --------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
+| `ServerFeedOptions` | interface | `{ bufferSize?: number; snapshotCap?: number; now?: () => number }`                  | Defaults 1000 / 500 / current time. Both are clamped to at least 1.              |
+| `ServerFeed`        | class     | `new ServerFeed(options?: ServerFeedOptions)`                                        | No DI decorator — register it as a value.                                        |
+| `#publish`          | method    | `(input: ServerFeedEventInput) => ServerFeedEvent`                                   | Assigns `id` and, unless supplied, `ts`. Returns the completed event.            |
+| `#progress`         | method    | `(source, correlationId, progress: ServerFeedProgress, message?) => ServerFeedEvent` | Level is `error` when `progress.status === 'failed'`, else `info`.               |
+| `#status`           | method    | `(source, correlationId, message, data?) => ServerFeedEvent`                         | `level: 'info'`, `kind: 'status'`.                                               |
+| `#log`              | method    | `(level, source, message, data?) => ServerFeedEvent`                                 | `kind: 'log'`. Used by the logger bridge.                                        |
+| `#reportError`      | method    | `(source, err: unknown, correlationId?) => ServerFeedEvent`                          | Flattens an `Error` to its message; `stack` in `data` only with `includeStacks`. |
+| `#heartbeat`        | method    | `(source, correlationId?, data?) => ServerFeedEvent`                                 | `level: 'debug'`, `kind: 'heartbeat'`. Never enters the snapshot map.            |
+| `#onEvent`          | method    | `(filter: ServerFeedFilter, listener: (event) => void) => () => void`                | Returns an unsubscribe function.                                                 |
+| `#replaySince`      | method    | `(lastId: number, filter?) => { events: ServerFeedEvent[]; gap: boolean }`           | `gap` means the caller missed already-evicted events.                            |
+| `#snapshot`         | method    | `(filter?) => ServerFeedEvent[]`                                                     | Latest `progress`/`status`/`error` per `${source}:${correlationId}`.             |
 
 ### `./logger`
 
-| Export             | Kind  | Shape                                                                                          | Notes                                                                       |
-| ------------------ | ----- | ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `ServerFeedLogger` | class | `new ServerFeedLogger(inner: Logger, feed: ServerFeed, minBusLevel: ServerFeedLevel = 'warn')` | Extends `Logger`. Delegates every call to `inner`, mirrors qualifying ones. |
+| Export             | Kind  | Shape                                                                                                                                 | Notes                                                                       |
+| ------------------ | ----- | ------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `ServerFeedLogger` | class | `new ServerFeedLogger(inner: Logger, feed: ServerFeed, minBusLevel: ServerFeedLevel = 'warn', options?: { forwardParams?: boolean })` | Extends `Logger`. Delegates every call to `inner`, mirrors qualifying ones. |
 
 Mirrored events are published as `feed.log(level, 'log', message, { params })` — note the hard-coded
 source `'log'`. `trace` is **never** mirrored, regardless of `minBusLevel`. Params go on the bus as
@@ -151,6 +151,10 @@ registry.register(Logger).useValue(new ServerFeedLogger(new ConsoleLogger(), fee
   them.
 - **The snapshot map evicts by recency of write, not by age.** Each update re-inserts the key so
   `Map` iteration order tracks recency, and the oldest-touched key is evicted at `snapshotCap`.
+- **The feed has no per-subscriber access control.** Whoever may open it sees every event, so guard
+  the route with a policy only operators pass, and publish nothing they should not see. Stacks and
+  log parameters are left out unless `includeStacks` / `forwardParams` turn them on; error and log
+  messages are always sent.
 - **`ServerFeedLogger` hard-codes `source: 'log'`** for every mirrored line, so all mirrored logs
   share one source regardless of which subsystem emitted them.
 - **`minBusLevel` defaults to `'warn'`.** `info` and `debug` are not mirrored unless you lower it,

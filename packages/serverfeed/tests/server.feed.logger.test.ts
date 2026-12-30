@@ -72,8 +72,16 @@ describe('ServerFeedLogger', () => {
     expect(inner.calls).toEqual([['trace', 't', []]]);
   });
 
-  it('flattens an Error message and carries extra params as data', () => {
+  it('mirrors the message without the params, which still reach the inner logger', () => {
     const logger = new ServerFeedLogger(inner, feed);
+    logger.error(new Error('boom'), { internalDetails: 'secret' });
+    expect(events[0]).toMatchObject({ message: 'boom' });
+    expect(events[0]?.data).toBeUndefined();
+    expect(inner.calls[0]?.[2]).toEqual([{ internalDetails: 'secret' }]);
+  });
+
+  it('carries extra params as data with forwardParams', () => {
+    const logger = new ServerFeedLogger(inner, feed, 'warn', { forwardParams: true });
     logger.error(new Error('boom'), { userId: 7 });
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ message: 'boom', data: { params: [{ userId: 7 }] } });

@@ -83,13 +83,13 @@ The stream and frame types (`SseStream`, `SseStreamOptions`, `SseFrame`, `frameE
 
 ### `./serverfeed`
 
-| Export                      | Kind      | Shape                                                              | Notes                                                                                |
-| --------------------------- | --------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
-| `serverFeedRoutes`          | function  | `(options?: ServerFeedRoutesOptions) => FastifyPluginAsync`        | Mounts `GET /server/feed` (configurable), guarded by `requirePolicy` in `onRequest`. |
-| `ServerFeedRoutesOptions`   | interface | `extends SseStreamOptions` with `{ path?, policy?, resolveFeed? }` | `resolveFeed` defaults to `request.container.get(ServerFeed)`.                       |
-| `handleServerFeed`          | function  | re-export                                                          | From `@maroonedsoftware/servercore/serverfeed`.                                      |
-| `ServerFeedContext`         | interface | re-export                                                          | From `@maroonedsoftware/servercore/serverfeed`.                                      |
-| `serverFeedFilterFromQuery` | function  | re-export                                                          | From `@maroonedsoftware/servercore/serverfeed`.                                      |
+| Export                      | Kind      | Shape                                                              | Notes                                                                                                                                    |
+| --------------------------- | --------- | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `serverFeedRoutes`          | function  | `(options: ServerFeedRoutesOptions) => FastifyPluginAsync`         | Mounts `GET /server/feed` (configurable), guarded by `requirePolicy` in `onRequest`. `policy` is required: name one only operators pass. |
+| `ServerFeedRoutesOptions`   | interface | `extends SseStreamOptions` with `{ path?, policy?, resolveFeed? }` | `resolveFeed` defaults to `request.container.get(ServerFeed)`.                                                                           |
+| `handleServerFeed`          | function  | re-export                                                          | From `@maroonedsoftware/servercore/serverfeed`.                                                                                          |
+| `ServerFeedContext`         | interface | re-export                                                          | From `@maroonedsoftware/servercore/serverfeed`.                                                                                          |
+| `serverFeedFilterFromQuery` | function  | re-export                                                          | From `@maroonedsoftware/servercore/serverfeed`.                                                                                          |
 
 ### `./zod`
 
