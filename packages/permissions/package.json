@@ -54,7 +54,6 @@
     "test:ci": "vitest run --coverage"
   },
   "dependencies": {
-    "injectkit": "^1.7.1",
     "zod": "^4.6.6"
   },
   "devDependencies": {

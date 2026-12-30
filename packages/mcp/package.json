@@ -56,18 +56,9 @@
     "luxon": "^3.7.2"
   },
   "devDependencies": {
-    "@maroonedsoftware/cache": "workspace:*",
     "@repo/config-eslint": "workspace:*",
     "@repo/config-typescript": "workspace:*",
     "@types/luxon": "^3.7.5"
-  },
-  "peerDependencies": {
-    "@maroonedsoftware/cache": "workspace:*"
-  },
-  "peerDependenciesMeta": {
-    "@maroonedsoftware/cache": {
-      "optional": true
-    }
   },
   "engines": {
     "node": ">=22"

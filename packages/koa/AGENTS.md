@@ -32,13 +32,12 @@ nothing wrong at the type level. Its range is `workspace:^` rather than `workspa
 reason: `workspace:*` publishes as an exact pin, so a peer declared that way conflicts on the next
 patch release and invites the duplicate straight back in.
 
-Runtime dependencies: `appconfig`, `errors`, `logger`, `policies`,
-`servercore`, plus `injectkit` and `luxon`. The body parsers, SSE transport, signature policy,
+Runtime dependencies: `errors`, `logger`, `policies`, `servercore`, plus `injectkit`. The body parsers, SSE transport, signature policy,
 and `RateLimiter` token are `servercore`'s and are re-exported here by name.
 
 ## Position in the graph
 
-- **Depends on:** `servercore` (the framework-neutral core), `appconfig`,
+- **Depends on:** `servercore` (the framework-neutral core),
   `errors`, `logger`, `policies`. `authentication` is a required PEER, see above.
 - **Depended on by:** `scim`.
 - **Subpath exports:**

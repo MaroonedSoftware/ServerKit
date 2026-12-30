@@ -294,6 +294,7 @@ pnpm test         # vitest run, every package through the root vitest.config.ts
 pnpm test:turbo   # turbo run test, per package, building dependencies first
 pnpm lint         # turbo run lint
 pnpm format       # turbo run format
+pnpm deps:check   # fail on a declared dependency nothing imports, or an import nothing declares
 pnpm changeset    # add a changeset file
 ```
 

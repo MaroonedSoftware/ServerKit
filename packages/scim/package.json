@@ -60,7 +60,6 @@
     "@maroonedsoftware/authentication": "workspace:*",
     "@maroonedsoftware/errors": "workspace:*",
     "@maroonedsoftware/logger": "workspace:*",
-    "@maroonedsoftware/utilities": "workspace:*",
     "injectkit": "^1.7.1",
     "luxon": "^3.7.2"
   },
@@ -68,8 +67,7 @@
     "@koa/router": "^15.2.0",
     "@maroonedsoftware/fastify": "workspace:*",
     "@maroonedsoftware/koa": "workspace:*",
-    "fastify": "^5.0.0",
-    "koa": "^3.1.1"
+    "fastify": "^5.0.0"
   },
   "peerDependenciesMeta": {
     "@koa/router": {
@@ -82,9 +80,6 @@
       "optional": true
     },
     "fastify": {
-      "optional": true
-    },
-    "koa": {
       "optional": true
     }
   },

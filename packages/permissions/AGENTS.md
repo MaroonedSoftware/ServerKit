@@ -24,7 +24,7 @@ Models are usually authored in the `.perm` surface syntax and compiled by
 pnpm add @maroonedsoftware/permissions
 ```
 
-Runtime dependencies: `zod` (tuple schemas), `injectkit` (DI tokens). No internal dependencies.
+Runtime dependency: `zod` (tuple schemas). No internal dependencies.
 
 ## Position in the graph
 

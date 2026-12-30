@@ -32,9 +32,9 @@ pnpm add @maroonedsoftware/authentication
 ```
 
 Everything is a hard dependency — there are no optional peers. Internal: `cache`, `encryption`,
-`errors`, `logger`, `policies`, `utilities`. External: `@node-rs/argon2`, `@zxcvbn-ts/*`, `arctic`,
+`errors`, `logger`, `policies`, `utilities`. External: `@node-rs/argon2`, `@zxcvbn-ts/*`,
 `deepmerge-ts`, `fido2-lib`, `injectkit`, `jsonwebtoken`, `luxon`, `openid-client`, `qrcode`,
-`rate-limiter-flexible`, `zxcvbn-ts`.
+`rate-limiter-flexible`.
 
 ## Position in the graph
 

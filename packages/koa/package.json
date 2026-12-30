@@ -52,13 +52,11 @@
     "test:ci": "vitest run --coverage"
   },
   "dependencies": {
-    "@maroonedsoftware/appconfig": "workspace:*",
     "@maroonedsoftware/errors": "workspace:*",
     "@maroonedsoftware/logger": "workspace:*",
     "@maroonedsoftware/policies": "workspace:*",
     "@maroonedsoftware/servercore": "workspace:*",
-    "injectkit": "^1.7.1",
-    "luxon": "^3.7.2"
+    "injectkit": "^1.7.1"
   },
   "peerDependencies": {
     "@koa/cors": "^5.0.0",
@@ -75,6 +73,7 @@
   "devDependencies": {
     "@koa/cors": "^5.0.0",
     "@koa/router": "^15.7.0",
+    "@maroonedsoftware/appconfig": "workspace:*",
     "@maroonedsoftware/authentication": "workspace:^",
     "@maroonedsoftware/serverfeed": "workspace:*",
     "@repo/config-eslint": "workspace:*",
@@ -83,6 +82,7 @@
     "@types/koa__cors": "^5.0.1",
     "@types/luxon": "^3.7.5",
     "koa": "^3.3.1",
+    "luxon": "^3.7.2",
     "rate-limiter-flexible": "^11.2.0"
   },
   "engines": {

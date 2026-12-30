@@ -3,8 +3,9 @@
   "private": true,
   "scripts": {
     "build": "turbo run build",
-    "build:ci": "turbo run build:ci",
+    "build:ci": "turbo run build:ci && pnpm run deps:check",
     "changeset": "changeset",
+    "deps:check": "knip --dependencies && knip --production --strict --include dependencies",
     "bootstrap:npm": "bash scripts/bootstrap.npm.packages.sh",
     "lint": "turbo run lint",
     "format": "turbo run format",
@@ -19,6 +20,7 @@
     "@types/node": "^26.4.0",
     "@vitest/coverage-v8": "^4.1.12",
     "eslint": "^10.17.0",
+    "knip": "^6.59.0",
     "prettier": "^3.9.6",
     "tsup": "^8.5.1",
     "turbo": "^2.10.12",

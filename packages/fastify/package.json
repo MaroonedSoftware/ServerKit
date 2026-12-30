@@ -56,7 +56,6 @@
     "test:ci": "vitest run --coverage"
   },
   "dependencies": {
-    "@maroonedsoftware/appconfig": "workspace:*",
     "@maroonedsoftware/authentication": "workspace:*",
     "@maroonedsoftware/errors": "workspace:*",
     "@maroonedsoftware/logger": "workspace:*",
@@ -76,6 +75,7 @@
   },
   "devDependencies": {
     "@fastify/cors": "^11.3.0",
+    "@maroonedsoftware/appconfig": "workspace:*",
     "@maroonedsoftware/mcp": "workspace:*",
     "@maroonedsoftware/serverfeed": "workspace:*",
     "@maroonedsoftware/zod": "workspace:*",

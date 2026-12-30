@@ -26,14 +26,14 @@ pnpm add @maroonedsoftware/koa koa @koa/router
 pnpm add @maroonedsoftware/fastify fastify
 ```
 
-Optional peers: `@maroonedsoftware/koa`, `koa`, `@koa/router` (only for `/koa`);
+Optional peers: `@maroonedsoftware/koa`, `@koa/router` (only for `/koa`);
 `@maroonedsoftware/fastify`, `fastify` (only for `/fastify`). Runtime
 dependencies: `@maroonedsoftware/authentication`, `@maroonedsoftware/errors`,
-`@maroonedsoftware/logger`, `@maroonedsoftware/utilities`, `injectkit`, `luxon`.
+`@maroonedsoftware/logger`, `injectkit`, `luxon`.
 
 ## Position in the graph
 
-- **Depends on:** `authentication`, `errors`, `logger`, `utilities`. `koa` and `fastify` are
+- **Depends on:** `authentication`, `errors`, `logger`. `koa` and `fastify` are
   optional peers.
 - **Depended on by:** nothing internal.
 - **Subpath exports:** `@maroonedsoftware/scim/koa` (router and Koa middleware) and

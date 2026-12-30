@@ -915,6 +915,12 @@ await oidc.beginAuthorization({ provider: 'acme', intent: 'step-up', actorId, au
 
 `OAuth2FactorService` covers providers that expose OAuth 2.0 but not full OpenID Connect — GitHub, Discord, Twitter/X, etc. The public surface mirrors the OIDC service so callback handling can be shared, but the underlying provider client is supplied as an adapter (typically wrapping an [`arctic`](https://www.npmjs.com/package/arctic) provider) plus a provider-specific `fetchProfile` that resolves the access token to a normalized profile.
 
+`arctic` is not a dependency of this package. Install it in your app to follow the example below:
+
+```bash
+pnpm add arctic
+```
+
 ```typescript
 import { GitHub } from 'arctic';
 import {
