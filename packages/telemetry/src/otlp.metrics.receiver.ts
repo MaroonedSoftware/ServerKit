@@ -1,4 +1,4 @@
-import { DateTime } from 'luxon';
+import { DateTime, Duration } from 'luxon';
 import { aggregateOf, MetricAggregate, mergeAggregates } from './metric.aggregate.js';
 import { MetricBucket, minuteOf } from './metric.bucket.js';
 import { labelsKey, MetricLabels } from './metric.labels.js';
@@ -22,6 +22,19 @@ export interface OtlpMetricsReceiverOptions {
   maxSeriesPerName?: number;
   /** Distinct metric names kept. Further names are dropped. Defaults to 500. */
   maxNames?: number;
+  /** Longest metric name kept, in characters. A longer one is dropped. Defaults to 255, OpenTelemetry's own limit. */
+  maxNameLength?: number;
+  /** Longest label set kept, in characters of its {@link labelsKey}. A longer one is dropped. Defaults to 2048. */
+  maxLabelsLength?: number;
+  /** How far before now a point may be. An older one is dropped. Defaults to 1 day. */
+  maxAge?: Duration;
+  /** How far after now a point may be, for a sender whose clock runs fast. A later one is dropped. Defaults to 1 hour. */
+  maxAhead?: Duration;
+  /**
+   * How long a series may go without a point before it gives up its place under the caps, and its
+   * cumulative baseline with it. Defaults to 1 day.
+   */
+  idleAfter?: Duration;
 }
 
 /**
@@ -30,7 +43,7 @@ export interface OtlpMetricsReceiverOptions {
 export interface OtlpReceiveResult {
   /** Minute buckets, ready for a store. */
   buckets: MetricBucket[];
-  /** Data points dropped by the series or name cap. */
+  /** Data points dropped by a cap (series, names, name or label length) or for a time outside the accepted window. */
   dropped: number;
   /** Data points of kinds this receiver does not read (exponential histograms, summaries), or malformed. */
   unsupported: number;
@@ -53,7 +66,8 @@ const arrayOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : [
 /** OTLP/JSON writes 64-bit integers as strings and doubles as numbers; either may carry a value. */
 const numberOf = (value: unknown): number | undefined => {
   if (typeof value === 'number') {
-    return value;
+    // `1e999` is valid JSON and parses to Infinity.
+    return Number.isFinite(value) ? value : undefined;
   }
   if (typeof value === 'string' && value.trim() !== '') {
     const parsed = Number(value);
@@ -106,13 +120,18 @@ const labelsOf = (attributes: unknown): Record<string, string> => {
   return labels;
 };
 
+/** PostgreSQL refuses U+0000 in text and jsonb, and one refused row fails the whole batch it is written in. */
+const hasNul = (text: string): boolean => text.includes('\u0000');
+
 const instantOf = (nanos: unknown, fallback: DateTime): DateTime => {
   if (typeof nanos !== 'string' && typeof nanos !== 'number') {
     return fallback;
   }
   try {
     const millis = Number(BigInt(nanos) / 1_000_000n);
-    return millis > 0 ? DateTime.fromMillis(millis, { zone: 'utc' }) : fallback;
+    const at = DateTime.fromMillis(millis, { zone: 'utc' });
+    // Past the range Luxon represents, the result is invalid rather than an exception.
+    return millis > 0 && at.isValid ? at : fallback;
   } catch {
     return fallback;
   }
@@ -133,8 +152,12 @@ const instantOf = (nanos: unknown, fallback: DateTime): DateTime => {
  * - Exponential histograms and summaries are counted as unsupported.
  *
  * Labels are the point's attributes over the resource's `service.name`. Each name keeps at most
- * `maxSeriesPerName` label sets and the receiver at most `maxNames` names, for its whole life: a
- * sender that puts a request id in an attribute cannot grow the table without bound.
+ * `maxSeriesPerName` label sets and the receiver at most `maxNames` names at a time: a sender that
+ * puts a request id in an attribute cannot grow the table without bound. A series that has had no
+ * point for `idleAfter` gives its place up. Names and label sets are capped in length too.
+ *
+ * A point must be timed between `maxAge` before now and `maxAhead` after it, or it is dropped. One
+ * with no readable time counts as now.
  *
  * Keep one instance per process. It holds the cumulative baselines, so a fresh instance costs every
  * cumulative series one point.
@@ -142,28 +165,43 @@ const instantOf = (nanos: unknown, fallback: DateTime): DateTime => {
 export class OtlpMetricsReceiver {
   private readonly maxSeriesPerName: number;
   private readonly maxNames: number;
-  private readonly series = new Map<string, Set<string>>();
+  private readonly maxNameLength: number;
+  private readonly maxLabelsLength: number;
+  private readonly maxAge: Duration;
+  private readonly maxAhead: Duration;
+  private readonly idleAfter: Duration;
+  /** When each series last had a point, by name and then by labels key. */
+  private readonly series = new Map<string, Map<string, DateTime>>();
   private readonly cumulative = new Map<string, CumulativeState>();
+  private sweptAt?: DateTime;
 
   /**
-   * @param options - The series and name caps.
+   * @param options - The caps, the accepted time window, and how long an idle series is kept.
    */
   constructor(options: OtlpMetricsReceiverOptions = {}) {
     this.maxSeriesPerName = options.maxSeriesPerName ?? 50;
     this.maxNames = options.maxNames ?? 500;
+    this.maxNameLength = options.maxNameLength ?? 255;
+    this.maxLabelsLength = options.maxLabelsLength ?? 2048;
+    this.maxAge = options.maxAge ?? Duration.fromObject({ days: 1 });
+    this.maxAhead = options.maxAhead ?? Duration.fromObject({ hours: 1 });
+    this.idleAfter = options.idleAfter ?? Duration.fromObject({ days: 1 });
   }
 
   /**
    * Reads one export request.
    *
    * @param body - The parsed JSON body.
-   * @param now - Used for points with no timestamp. Defaults to now.
+   * @param now - What the time window is measured from, and the time of a point that carries none. Defaults to now.
    * @throws {@link OtlpPayloadError} when the body has no `resourceMetrics` array.
    */
   receive(body: unknown, now: DateTime = DateTime.now()): OtlpReceiveResult {
     if (!isObject(body) || !Array.isArray(body.resourceMetrics)) {
       throw new OtlpPayloadError('Expected an OTLP metrics export with a resourceMetrics array');
     }
+    this.evictIdle(now);
+    const oldest = now.minus(this.maxAge);
+    const newest = now.plus(this.maxAhead);
     const buckets = new Map<string, MetricBucket>();
     const result: OtlpReceiveResult = { buckets: [], dropped: 0, unsupported: 0 };
 
@@ -189,7 +227,7 @@ export class OtlpMetricsReceiver {
 
       for (const scopeMetrics of arrayOf(resourceMetrics.scopeMetrics)) {
         for (const metric of isObject(scopeMetrics) ? arrayOf(scopeMetrics.metrics) : []) {
-          if (!isObject(metric) || typeof metric.name !== 'string' || metric.name === '') {
+          if (!isObject(metric) || typeof metric.name !== 'string' || metric.name === '' || hasNul(metric.name)) {
             result.unsupported += 1;
             continue;
           }
@@ -215,12 +253,18 @@ export class OtlpMetricsReceiver {
               continue;
             }
             const labels: MetricLabels = { ...base, ...labelsOf(point.attributes) };
-            if (!this.admit(name, labelsKey(labels))) {
-              result.dropped += 1;
+            if (Object.entries(labels).some(([label, value]) => hasNul(label) || hasNul(value))) {
+              result.unsupported += 1;
               continue;
             }
             const at = instantOf(point.timeUnixNano, now);
-            const seriesId = `${name}\u0000${labelsKey(labels)}`;
+            const key = labelsKey(labels);
+            // The window first: a point that is not kept must not take up a series.
+            if (at < oldest || at > newest || !this.admit(name, key, now)) {
+              result.dropped += 1;
+              continue;
+            }
+            const seriesId = `${name}\u0000${key}`;
             const start = String(point.startTimeUnixNano ?? '');
 
             if (shape === metric.histogram) {
@@ -264,24 +308,45 @@ export class OtlpMetricsReceiver {
     return result;
   }
 
-  /** Whether a series may be kept, registering it if it is new and there is room. */
-  private admit(name: string, key: string): boolean {
-    let seen = this.series.get(name);
-    if (seen === undefined) {
-      if (this.series.size >= this.maxNames) {
-        return false;
-      }
-      seen = new Set();
-      this.series.set(name, seen);
-    }
-    if (seen.has(key)) {
-      return true;
-    }
-    if (seen.size >= this.maxSeriesPerName) {
+  /** Whether a series may be kept, registering it if it is new and there is room. Marks a kept one as live. */
+  private admit(name: string, key: string, now: DateTime): boolean {
+    if (name.length > this.maxNameLength || key.length > this.maxLabelsLength) {
       return false;
     }
-    seen.add(key);
+    const known = this.series.get(name);
+    if (known === undefined && this.series.size >= this.maxNames) {
+      return false;
+    }
+    const seen = known ?? new Map<string, DateTime>();
+    if (!seen.has(key) && seen.size >= this.maxSeriesPerName) {
+      return false;
+    }
+    seen.set(key, now);
+    this.series.set(name, seen);
     return true;
+  }
+
+  /**
+   * Forgets every series with no point for `idleAfter`, and any name left with none. Runs at most once
+   * a minute, since it walks every series.
+   */
+  private evictIdle(now: DateTime): void {
+    if (this.sweptAt !== undefined && now < this.sweptAt.plus({ minutes: 1 })) {
+      return;
+    }
+    this.sweptAt = now;
+    const cutoff = now.minus(this.idleAfter);
+    for (const [name, seen] of this.series) {
+      for (const [key, lastSeen] of seen) {
+        if (lastSeen < cutoff) {
+          seen.delete(key);
+          this.cumulative.delete(`${name}\u0000${key}`);
+        }
+      }
+      if (seen.size === 0) {
+        this.series.delete(name);
+      }
+    }
   }
 
   /**

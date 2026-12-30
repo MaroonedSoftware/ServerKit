@@ -1,8 +1,8 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { JsonMetricsSerializer } from '@opentelemetry/otlp-transformer';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { AggregationTemporality, InMemoryMetricExporter } from '@opentelemetry/sdk-metrics';
-import { DateTime } from 'luxon';
+import { DateTime, Duration } from 'luxon';
 import { aggregateOf, mergeAggregates } from '../src/metric.aggregate.js';
 import { labelsKey } from '../src/metric.labels.js';
 import { OtlpMetricsBridge } from '../src/otlp.metrics.bridge.js';
@@ -31,6 +31,10 @@ const cumulativeSum = (name: string, value: number, at: DateTime, start = T0) =>
 });
 
 describe('OtlpMetricsReceiver', () => {
+  // The receiver drops points far from now, and every point here is timed around T0.
+  beforeEach(() => void vi.useFakeTimers({ now: T0.toMillis(), toFake: ['Date'] }));
+  afterEach(() => void vi.useRealTimers());
+
   it('refuses a body that is not a metrics export', () => {
     expect(() => new OtlpMetricsReceiver().receive({ resourceSpans: [] })).toThrow(OtlpPayloadError);
     expect(() => new OtlpMetricsReceiver().receive('nope')).toThrow(OtlpPayloadError);
@@ -120,7 +124,59 @@ describe('OtlpMetricsReceiver', () => {
     expect(result).toMatchObject({ buckets: [], unsupported: 5, dropped: 0 });
   });
 
-  it('caps label sets per name and names overall, for the receiver’s whole life', () => {
+  it('uses now for a timestamp past the range a DateTime can hold', () => {
+    const point = { name: 'g', gauge: { dataPoints: [{ timeUnixNano: '99999999999999999999999999', asDouble: 1 }] } };
+    const { buckets } = new OtlpMetricsReceiver().receive(request([point]), T0);
+    expect(buckets.map(bucket => bucket.start.toISO())).toEqual(['2026-10-16T12:00:00.000Z']);
+  });
+
+  it('drops a point outside the time window, without giving it a series', () => {
+    const receiver = new OtlpMetricsReceiver({
+      maxSeriesPerName: 1,
+      maxAge: Duration.fromObject({ hours: 2 }),
+      maxAhead: Duration.fromObject({ minutes: 5 }),
+    });
+
+    const old = gauge('g', 1, T0.minus({ hours: 3 }), { q: 'old' });
+    const future = gauge('g', 1, T0.plus({ minutes: 6 }), { q: 'future' });
+    expect(receiver.receive(request([old, future]), T0)).toEqual({ buckets: [], dropped: 2, unsupported: 0 });
+
+    const edges = [gauge('g', 1, T0.minus({ hours: 2 }), { q: 'a' }), gauge('g', 1, T0.plus({ minutes: 5 }), { q: 'a' })];
+    expect(receiver.receive(request(edges), T0)).toMatchObject({ dropped: 0, buckets: [{}, {}] });
+  });
+
+  it('drops names and label sets that are too long', () => {
+    const receiver = new OtlpMetricsReceiver({ maxNameLength: 5, maxLabelsLength: 60 });
+    const metrics = [gauge('toolong', 1), gauge('ok', 1, T0, { q: 'x'.repeat(60) }), gauge('ok', 1)];
+    expect(receiver.receive(request(metrics), T0)).toMatchObject({ dropped: 2, buckets: [{ name: 'ok' }] });
+  });
+
+  it('refuses what PostgreSQL could not store: infinite values and U+0000', () => {
+    const metrics = [
+      { name: 'g', gauge: { dataPoints: [{ asDouble: JSON.parse('1e999') as number }] } },
+      gauge('nul\u0000', 1),
+      gauge('g', 1, T0, { q: '\u0000' }),
+    ];
+    expect(new OtlpMetricsReceiver().receive(request(metrics), T0)).toEqual({ buckets: [], dropped: 0, unsupported: 3 });
+  });
+
+  it('gives up an idle series and its baseline, and keeps one that is still reporting', () => {
+    const receiver = new OtlpMetricsReceiver({ maxSeriesPerName: 1, maxNames: 2, idleAfter: Duration.fromObject({ hours: 1 }) });
+    receiver.receive(request([gauge('g', 1, T0, { q: 'a' }), cumulativeSum('requests', 100, T0)]), T0);
+
+    const half = T0.plus({ minutes: 40 });
+    expect(receiver.receive(request([gauge('g', 1, half, { q: 'b' }), cumulativeSum('requests', 110, half)]), half).dropped).toBe(1);
+
+    const later = T0.plus({ minutes: 80 });
+    const next = receiver.receive(request([gauge('g', 1, later, { q: 'b' }), cumulativeSum('requests', 130, later)]), later);
+    expect(next.dropped).toBe(0);
+    expect(next.buckets.find(bucket => bucket.name === 'requests')?.aggregate.sum).toBe(20);
+
+    const muchLater = later.plus({ hours: 2 });
+    expect(receiver.receive(request([cumulativeSum('requests', 500, muchLater)]), muchLater).buckets).toEqual([]);
+  });
+
+  it('caps label sets per name and names overall', () => {
     const receiver = new OtlpMetricsReceiver({ maxSeriesPerName: 2, maxNames: 2 });
     const first = receiver.receive(request(['a', 'b', 'c'].map(id => gauge('per.request', 1, T0, { id }))));
     const later = receiver.receive(request([gauge('per.request', 1, T0, { id: 'd' }), gauge('per.request', 1, T0, { id: 'a' })]));

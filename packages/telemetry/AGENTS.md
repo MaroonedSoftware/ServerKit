@@ -52,8 +52,8 @@ Optional peers: `kysely` — unlocks the `./kysely` subpath (`MetricsStore`). `@
 | `FinishedSpan`               | interface | `{ traceId, spanId, parentSpanId?, name, start, end, ok, error?, attributes?, links? }`                                                                                | the app's own ids; work already done                                               |
 | `SpanLink`                   | interface | `{ traceId, spanId }`                                                                                                                                                  |                                                                                    |
 | `SpanAttributeValue`         | type      | `string \| number \| boolean`                                                                                                                                          |                                                                                    |
-| `OtlpMetricsReceiver`        | class     | `new OtlpMetricsReceiver({ maxSeriesPerName?, maxNames? })`; `receive(body, now?) => OtlpReceiveResult`                                                                | OTLP/JSON only; holds cumulative baselines and the caps; one per process           |
-| `OtlpMetricsReceiverOptions` | interface | `{ maxSeriesPerName?: number; maxNames?: number }`                                                                                                                     | defaults 50 and 500                                                                |
+| `OtlpMetricsReceiver`        | class     | `new OtlpMetricsReceiver(options?: OtlpMetricsReceiverOptions)`; `receive(body, now?) => OtlpReceiveResult`                                                            | OTLP/JSON only; holds cumulative baselines and the caps; one per process           |
+| `OtlpMetricsReceiverOptions` | interface | `{ maxSeriesPerName?, maxNames?, maxNameLength?, maxLabelsLength?: number; maxAge?, maxAhead?, idleAfter?: Duration }`                                                 | defaults 50, 500, 255, 2048, 1 day, 1 hour, 1 day                                  |
 | `OtlpReceiveResult`          | interface | `{ buckets: MetricBucket[]; dropped: number; unsupported: number }`                                                                                                    |                                                                                    |
 | `OtlpPayloadError`           | class     | `extends Error`                                                                                                                                                        | body is not a metrics export; answer 400                                           |
 | `MetricResolution`           | type      | `'minute' \| 'hour'`                                                                                                                                                   |                                                                                    |
@@ -209,7 +209,10 @@ ctx.body = dropped > 0 ? { partialSuccess: { rejectedDataPoints: String(dropped)
 - The receiver reads OTLP/JSON only. A sender on the default `http/protobuf` encoding must be switched to
   `http/json` (`OTEL_EXPORTER_OTLP_METRICS_PROTOCOL=http/json`).
 - A cumulative series' first point, and its first after a sender restart, produce nothing: they set the baseline.
-- The caps last for the receiver's life. A dropped series stays dropped until the process restarts.
+- A dropped series stays dropped until another gives up its place, after `idleAfter` (1 day) without a point.
+  A cumulative series that reports less often than `idleAfter` loses its baseline every time: raise the option.
+- Points timed more than `maxAge` (1 day) before now or `maxAhead` (1 hour) after it are dropped, so a
+  backfill needs a larger `maxAge`. In a test with fixed timestamps, pass `now` to `receive`.
 - `observe()` silently drops `NaN` and `Infinity`.
 - `MetricsStore` ignores the app's Kysely plugins. Rows from `series()` are mapped by the store, never
   read raw, so a `CamelCasePlugin` cannot rename its columns underneath it.
