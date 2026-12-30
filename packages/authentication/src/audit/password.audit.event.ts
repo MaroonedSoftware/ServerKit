@@ -4,7 +4,7 @@ import type { AuditEvent } from './types.js';
 export type PasswordVerifyFailureReason =
   /** No password factor on the actor, or it has been deactivated. */
   | 'no_active_factor'
-  /** The factor is flagged `needsReset`, so it will not authenticate until changed. */
+  /** The password was right, but the factor is flagged `needsReset`, so it will not authenticate until changed. */
   | 'reset_required'
   /** The password did not match. */
   | 'invalid_password';

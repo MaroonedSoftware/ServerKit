@@ -622,6 +622,9 @@ checks belong to the app:
 - **`session.device` describes where the session began.** A rotation carries it forward rather than
   re-stamping, since a step-up happens on a live request but the origin has not changed. Pass a block
   to `rotateSession` to override.
+- **`verifyPassword` does not say why it refused.** A missing factor, an inactive one, and a wrong
+  password all answer `invalid_credentials`; `reset_password` is answered only after the password
+  matched. Read the reason from the `password.verify.failed` audit event, never from the response.
 - **A deactivated federated factor refuses the identity with a 401.** `OidcFactorService`,
   `OAuth2FactorService`, and the SAML service answer `invalid_factor` for a factor whose `active` is
   false, on sign-in, link, and step-up, and never fall back to an email match. A repository must return

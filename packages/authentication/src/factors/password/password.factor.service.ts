@@ -61,6 +61,11 @@ export class PasswordFactorService {
     });
   }
 
+  /** The one answer for every refusal that must not reveal why. */
+  private invalidCredentials(message: string) {
+    return unauthorizedError('Bearer error="invalid_credentials"').withInternalDetails({ message });
+  }
+
   private getRegistrationKey(key: string) {
     return `password_factor_registration_${key}`;
   }
@@ -265,9 +270,19 @@ export class PasswordFactorService {
 
   /**
    * Verifies the actor's password against the stored hash, enforcing rate limiting.
-   * Throws 429 when rate-limited, 401 when the factor is missing/inactive, needs reset, or the password is wrong.
+   *
+   * A caller who does not know the password learns nothing about the account: a
+   * missing factor, a deactivated one, and a wrong password all answer the same
+   * `invalid_credentials`, and a missing factor still costs one hash so the
+   * response time does not tell them apart. `reset_password` is answered only
+   * once the password has been proven. The audit event keeps the real reason.
    *
    * @returns The verified {@link PasswordFactor} on success.
+   * @throws HTTP 429 when rate-limited.
+   * @throws HTTP 401 (`Bearer error="invalid_credentials"`) when the factor is missing
+   *   or inactive, or the password is wrong.
+   * @throws HTTP 401 (`Bearer error="reset_password"`) when the password is right but
+   *   the factor is flagged `needsReset`.
    */
   async verifyPassword(actorId: string, password: string) {
     try {
@@ -284,19 +299,28 @@ export class PasswordFactorService {
 
     const passwordFactor = await this.passwordFactorRepository.getFactor(actorId, actorId);
 
-    if (!passwordFactor || !passwordFactor.active) {
+    if (!passwordFactor) {
+      // Spend what a verification costs, so a missing factor is not the fast answer.
+      await this.passwordHashProvider.hash(password);
       await this.auditVerifyFailed(actorId, 'no_active_factor');
-      throw unauthorizedError('Bearer error="invalid_factor"').withInternalDetails({ message: `${actorId} missing active password factor` });
+      throw this.invalidCredentials(`${actorId} missing active password factor`);
+    }
+
+    const matches = await this.passwordHashProvider.verify(password, passwordFactor.value.hash, passwordFactor.value.salt);
+
+    if (!passwordFactor.active) {
+      await this.auditVerifyFailed(actorId, 'no_active_factor');
+      throw this.invalidCredentials(`${actorId} missing active password factor`);
+    }
+
+    if (!matches) {
+      await this.auditVerifyFailed(actorId, 'invalid_password', passwordFactor.id);
+      throw this.invalidCredentials(`${actorId} invalid password attempt`);
     }
 
     if (passwordFactor.needsReset) {
       await this.auditVerifyFailed(actorId, 'reset_required', passwordFactor.id);
       throw unauthorizedError('Bearer error="reset_password"').withInternalDetails({ message: `${actorId} needs to reset password` });
-    }
-
-    if (!(await this.passwordHashProvider.verify(password, passwordFactor.value.hash, passwordFactor.value.salt))) {
-      await this.auditVerifyFailed(actorId, 'invalid_password', passwordFactor.id);
-      throw unauthorizedError('Bearer error="invalid_credentials"').withInternalDetails({ message: `${actorId} invalid password attempt` });
     }
 
     await this.rateLimiter.reward(actorId);
