@@ -165,18 +165,6 @@ describe('RecoveryOrchestrator', () => {
       expect(result.eligibleChannels.length).toBeGreaterThan(0);
     });
 
-    it('returns an empty-channels challenge for an unknown email identifier (no enumeration)', async () => {
-      const { orchestrator } = makeOrchestrator();
-
-      const result = await orchestrator.initiateRecovery({
-        identifier: { kind: 'email', value: 'nobody@example.com' },
-        reason: 'password_reset',
-      });
-
-      expect(result.challengeId).toBeTruthy();
-      expect(result.eligibleChannels).toEqual([]);
-    });
-
     it('throws 403 when the recovery.allowed policy denies', async () => {
       const { orchestrator } = makeOrchestrator({ policy: { allowed: false, reason: 'no_eligible_channel' } });
 
@@ -328,7 +316,7 @@ describe('RecoveryOrchestrator', () => {
       // identifier, then submits a sub-challenge id minted against their own factor.
       const { orchestrator, emailFactor } = makeOrchestrator();
       const initiated = await orchestrator.initiateRecovery({ identifier: { kind: 'email', value: 'user@example.com' }, reason: 'password_reset' });
-      await orchestrator.issueChannelChallenge(initiated.challengeId, { channel: 'email', methodId: 'email-1' });
+      await orchestrator.issueChannelChallenge(initiated.challengeId, { channel: 'email', methodId: initiated.eligibleChannels[0]!.methodId! });
 
       await expect(
         orchestrator.verifyChannel(initiated.challengeId, { channel: 'email', channelChallengeId: 'attacker-chal-9', code: '123456' }),
@@ -598,13 +586,13 @@ describe('RecoveryOrchestrator', () => {
 
       const issued = await orchestrator.issueChannelChallenge(initiated.challengeId, {
         channel: 'email',
-        methodId: 'email-1',
+        methodId: initiated.eligibleChannels[0]!.methodId!,
       });
-      expect(issued.channel).toBe('email');
+      if (issued.channel !== 'email') throw new Error('expected an email challenge');
 
       const verified = await orchestrator.verifyChannel(initiated.challengeId, {
         channel: 'email',
-        channelChallengeId: 'email-chal-1',
+        channelChallengeId: issued.challengeId,
         code: '123456',
       });
       expect(verified.grantedActions).toEqual(['resetPassword']);

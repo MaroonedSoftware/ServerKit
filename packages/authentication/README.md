@@ -1166,13 +1166,26 @@ delivers codes out-of-band and mints application sessions on completion. When an
 `AuthenticationSessionService` is bound, `completeRecovery` revokes the actor's
 existing sessions after `resetPassword`, `rebindMfaFactor`, and `fullRecovery`.
 
-For an unrecognised identifier, `initiateRecovery` still returns a challenge
-— with an empty `eligibleChannels` list — so the response cannot be used to
-probe for account existence. Channel `label`s are masked (`j*****@example.com`,
-`•••• 23`) for the same reason: `initiateRecovery` is reachable
-pre-authentication, so it must not hand a caller who knows one identifier the
-account's other contact details. The unmasked recipient comes back from
-`issueChannelChallenge`, which is already bound to a selected channel.
+Started from an `identifier`, a flow answers the same way whether or not an account
+is behind it, so it cannot be used to probe for one:
+
+- `initiateRecovery` offers one channel that mirrors the identifier, with a masked
+  `label` and a random `methodId`, plus `recoveryCode` for `mfa_recovery` and
+  `full_recovery`, less what the policy refuses. The account's other factors are not
+  listed. When the identifier cannot recover an account, the challenge is a decoy.
+- `issueChannelChallenge` answers a decoy with `decoy: true` and `alreadyIssued: true`.
+  Deliver nothing for it, and send the client only `channel`, `challengeId`, and
+  `expiresAt`: the other fields say whether the account exists.
+- `verifyChannel` refuses every bad proof with the same 400, `{ code: 'not accepted' }`,
+  too many attempts included. The factor service's own error is kept as the `cause`.
+
+The time a response takes is not evened out, so deliver codes after responding and
+rate-limit these routes.
+
+A phone number is not resolved to an actor by this package. Resolve it yourself and
+pass both `identifier` and `actorId`, or the `identifier` alone when nobody has it.
+An `actorId` on its own lists every email and phone factor on file, so use that only
+for a caller you already know to be the actor.
 
 `verifyChannel` binds the proof to the parent challenge: an email or phone proof
 must carry the `channelChallengeId` that `issueChannelChallenge` returned, and the
@@ -1242,14 +1255,16 @@ const { challengeId, eligibleChannels, expiresAt } = await recoveryOrchestrator.
   identifier: { kind: 'email', value: input.email },
   reason: 'password_reset',
 });
-// Surface eligibleChannels for the user to pick from.
-// (For unknown emails the list is empty — show a generic "if your account exists, …" message.)
+// eligibleChannels holds the address they typed, whether or not it has an account.
+// Show a generic "if your account exists, …" message.
 
 // 2. User picks an email channel; deliver the code out-of-band.
 const issued = await recoveryOrchestrator.issueChannelChallenge(challengeId, {
   channel: 'email',
   methodId: eligibleChannels[0].methodId!,
 });
+// `alreadyIssued` is also true for an address with no account, so nothing is sent to it.
+// Send the client issued.challengeId and issued.expiresAt, and nothing else from `issued`.
 if (issued.channel === 'email' && !issued.alreadyIssued) {
   await sendgrid.send({ to: issued.emailAddress, body: `Your recovery code: ${issued.code}` });
 }
@@ -1259,7 +1274,7 @@ const verified = await recoveryOrchestrator.verifyChannel(challengeId, {
   channel: 'email',
   channelChallengeId: issued.challengeId,
   code: input.code,
-  // Optional: refuse a challenge issued under the other email method with a 404.
+  // Optional: refuse a challenge issued under the other email method.
   issueMethod: 'code',
 });
 // verified.recoverySessionToken is opaque, single-use, and 10-minute TTL.
@@ -1293,7 +1308,9 @@ to be completed with a recovery code: `email` and `phone` are denied with
 `mfa_recovery_requires_recovery_code` or `full_recovery_requires_recovery_code`,
 and an actor with no codes left with `mfa_recovery_not_authorised` or
 `full_recovery_not_authorised`, unless `recoveryAdminApproved: true` is set on the
-policy context. Otherwise one inbox could reset the password and then replace the
+policy context. In a flow started from an identifier, a refusal that depends on the
+account is recorded in the audit trail but answered with a decoy; the caller gets a 403
+only when the policy also denies the reason without an `actor`. Otherwise one inbox could reset the password and then replace the
 second factor. The policy is asked again, with `channel` set, when a
 channel is issued and when it is verified, so a policy that replaces this one
 should check `channel` as well (the orchestrator passes the actor through; supply admin approval at

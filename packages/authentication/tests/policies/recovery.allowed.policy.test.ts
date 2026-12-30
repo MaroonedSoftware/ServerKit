@@ -18,6 +18,12 @@ describe('RecoveryAllowedPolicy', () => {
     expect(result).toEqual({ allowed: true });
   });
 
+  it('applies the channel rule to an unknown actor too, so both are offered the same channels', async () => {
+    const context = { reason: 'mfa_recovery' as const, eligibleChannels: [email, recoveryCode] };
+    expect(await evaluate({ ...context, channel: 'email' })).toEqual({ allowed: false, reason: 'mfa_recovery_requires_recovery_code' });
+    expect(await evaluate({ ...context, channel: 'recoveryCode' })).toEqual({ allowed: true });
+  });
+
   it('allows password_reset when a verified email or phone is on file', async () => {
     expect(await evaluate({ actor, reason: 'password_reset', eligibleChannels: [email] })).toEqual({ allowed: true });
     expect(await evaluate({ actor, reason: 'password_reset', eligibleChannels: [phone] })).toEqual({ allowed: true });

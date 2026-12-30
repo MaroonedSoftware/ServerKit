@@ -1,6 +1,7 @@
+import crypto from 'node:crypto';
 import { Injectable } from 'injectkit';
 import { DateTime } from 'luxon';
-import { httpError } from '@maroonedsoftware/errors';
+import { IsHttpError, httpError } from '@maroonedsoftware/errors';
 import { isPolicyResultDenied, PolicyService } from '@maroonedsoftware/policies';
 import { EmailFactorService } from '../factors/email/email.factor.service.js';
 import { PhoneFactorService } from '../factors/phone/phone.factor.service.js';
@@ -19,10 +20,13 @@ import {
   InitiateRecoveryResult,
   RecoveryAction,
   RecoveryActionKind,
+  RecoveryChallengeChannel,
+  RecoveryChallengePayload,
   RecoveryChannel,
   RecoveryChannelChallengeRequest,
   RecoveryChannelChallengeResponse,
   RecoveryEligibleChannel,
+  RecoveryIdentifier,
   RecoveryProof,
   RecoveryReason,
   VerifyChannelResult,
@@ -41,6 +45,26 @@ const grantedActionsByReason: Record<RecoveryReason, RecoveryActionKind[]> = {
   unlock: ['unlockAccount'],
   full_recovery: ['fullRecovery', 'resetPassword', 'rebindMfaFactor'],
 };
+
+/** What a new challenge offers. `actor` is absent for a decoy. */
+interface RecoveryOffer {
+  actor?: TargetActor;
+  eligibleChannels: RecoveryChallengeChannel[];
+}
+
+/** A cached channel as a client may see it. */
+const publicChannel = ({ channel, methodId, label }: RecoveryChallengeChannel): RecoveryEligibleChannel => ({
+  channel,
+  ...(methodId === undefined ? {} : { methodId }),
+  ...(label === undefined ? {} : { label }),
+});
+
+/** The one refusal of a proof in a flow started from an identifier, so that it says nothing about the account. */
+const proofRefused = () => httpError(400).withDetails({ code: 'not accepted' });
+
+/** A cached channel under its real factor id, as the policy sees it. */
+const factorChannel = (channel: RecoveryChallengeChannel): RecoveryEligibleChannel =>
+  publicChannel(channel.factorId === undefined ? channel : { ...channel, methodId: channel.factorId });
 
 /**
  * Hooks the orchestrator can invoke at completion time. Optional escape hatches
@@ -79,10 +103,8 @@ export class RecoveryOrchestratorHooksProvider {
  *
  * 1. {@link initiateRecovery} — resolve the actor, consult
  *    `'auth.recovery.allowed'`, stash a parent challenge with the eligible channels.
- *    For unknown identifiers, the policy is consulted with an absent actor and
- *    by default returns `allow`; the orchestrator returns a challenge with an
- *    empty `eligibleChannels` list so the caller cannot probe for account
- *    existence.
+ *    Started from an identifier, every step answers the same way whether or not
+ *    an account is behind it, so the caller cannot probe for account existence.
  * 2. {@link issueChannelChallenge} — the caller picks a channel; the
  *    orchestrator dispatches to the matching factor service for OTP issuance
  *    (email / phone) or returns a stub for recovery-code redemption. The
@@ -135,9 +157,8 @@ export class RecoveryOrchestrator {
 
   /**
    * Resolve `input` to an actor when possible. Returns `undefined` when no
-   * actor can be located — the orchestrator deliberately surfaces the same
-   * empty-channels challenge in that case to avoid leaking which identifiers
-   * exist.
+   * actor can be located — {@link initiateRecovery} deliberately answers as if
+   * one had been, to avoid leaking which identifiers exist.
    */
   private async resolveActor<K extends string>(input: InitiateRecoveryInput<K>): Promise<TargetActor<K> | undefined> {
     if (input.actorId) {
@@ -152,8 +173,8 @@ export class RecoveryOrchestrator {
     // Phone-by-identifier is intentionally not resolved by this package — phone
     // numbers are not guaranteed globally unique in the framework's data model,
     // and the consuming app is the right place to decide the resolution rule.
-    // Pre-resolve the actor and pass `actorId` directly when initiating phone
-    // recovery.
+    // Pre-resolve the actor and pass its `actorId` along with the identifier when
+    // initiating phone recovery.
     return undefined;
   }
 
@@ -164,17 +185,21 @@ export class RecoveryOrchestrator {
    * caller who knows an email address must not be handed that account's other
    * contact details in full. The unmasked recipient is returned only by
    * {@link issueChannelChallenge}, which is bound to a selected channel.
+   *
+   * @param only - Leave out every email and phone factor but this one.
    */
-  private async eligibleChannelsFor(actor: TargetActor, reason: RecoveryReason): Promise<RecoveryEligibleChannel[]> {
+  private async eligibleChannelsFor(actor: TargetActor, reason: RecoveryReason, only?: RecoveryIdentifier): Promise<RecoveryEligibleChannel[]> {
     const channels: RecoveryEligibleChannel[] = [];
 
-    const emails = await this.emailFactorService.listFactors(actor.actorId, true);
+    const emails = only?.kind === 'phone' ? [] : await this.emailFactorService.listFactors(actor.actorId, true);
     for (const email of emails) {
+      if (only && email.value.trim().toLowerCase() !== only.value) continue;
       channels.push({ channel: 'email', methodId: email.id, label: maskEmail(email.value) });
     }
 
-    const phones = await this.phoneFactorService.listFactors(actor.actorId, true);
+    const phones = only?.kind === 'email' ? [] : await this.phoneFactorService.listFactors(actor.actorId, true);
     for (const phone of phones) {
+      if (only && phone.value !== only.value) continue;
       channels.push({ channel: 'phone', methodId: phone.id, label: maskPhone(phone.value) });
     }
 
@@ -208,6 +233,16 @@ export class RecoveryOrchestrator {
     });
   }
 
+  private async auditDenied(actor: TargetActor | undefined, reason: RecoveryReason, policyReason?: string) {
+    await this.audit.record({
+      type: 'recovery.policy_denied',
+      category: 'recovery',
+      outcome: 'failure',
+      ...(actor === undefined ? {} : { actorId: actor.actorId }),
+      data: { reason, ...(policyReason === undefined ? {} : { policyReason }) },
+    });
+  }
+
   /** Consult the policy at one step of the flow, recording and refusing a denial with a 403. */
   private async assertAllowed(
     actor: TargetActor | undefined,
@@ -217,49 +252,104 @@ export class RecoveryOrchestrator {
   ) {
     const policyResult = await this.checkPolicy(actor, reason, eligibleChannels, channel);
     if (!isPolicyResultDenied(policyResult)) return;
-    await this.audit.record({
-      type: 'recovery.policy_denied',
-      category: 'recovery',
-      outcome: 'failure',
-      ...(actor === undefined ? {} : { actorId: actor.actorId }),
-      data: { reason, ...(policyResult.reason === undefined ? {} : { policyReason: policyResult.reason }) },
-    });
+    await this.auditDenied(actor, reason, policyResult.reason);
     throw httpError(403)
       .withDetails({ reason: policyResult.reason })
       .withInternalDetails(policyResult.details ?? {});
   }
 
+  /** The candidates the policy will accept, so a client is not offered one it cannot use. */
+  private async acceptedChannels<C extends RecoveryEligibleChannel>(
+    actor: TargetActor | undefined,
+    reason: RecoveryReason,
+    eligibleChannels: RecoveryEligibleChannel[],
+    candidates: C[],
+  ): Promise<C[]> {
+    const accepted: C[] = [];
+    for (const candidate of candidates) {
+      const result = await this.checkPolicy(actor, reason, eligibleChannels, candidate.channel);
+      if (!isPolicyResultDenied(result)) accepted.push(candidate);
+    }
+    return accepted;
+  }
+
+  /** The channels of an actor the caller has already identified: all of them, and an open refusal when there is none. */
+  private async offerToActor(actor: TargetActor | undefined, reason: RecoveryReason): Promise<RecoveryOffer> {
+    const eligibleChannels = actor ? await this.eligibleChannelsFor(actor, reason) : [];
+    await this.assertAllowed(actor, reason, eligibleChannels);
+    return { actor, eligibleChannels: await this.acceptedChannels(actor, reason, eligibleChannels, eligibleChannels) };
+  }
+
+  /**
+   * The channels for an identifier an unauthenticated caller typed. What is offered is
+   * worked out from the identifier and the reason, never from the account: the named
+   * address or number, and the recovery code for the reasons that take one. Any cause
+   * for not serving a known account (the policy refuses it, or the identifier is not one
+   * of its active factors) leaves the actor out, which makes the challenge a decoy.
+   */
+  private async offerToIdentifier(identifier: RecoveryIdentifier, reason: RecoveryReason, resolved: TargetActor | undefined): Promise<RecoveryOffer> {
+    const { kind } = identifier;
+    const recipient = kind === 'email' ? identifier.value.trim().toLowerCase() : identifier.value.trim();
+    const mirror: RecoveryChallengeChannel = {
+      channel: kind,
+      methodId: crypto.randomUUID(),
+      label: kind === 'email' ? maskEmail(recipient) : maskPhone(recipient),
+      recipient,
+    };
+    const takesRecoveryCode = reason === 'mfa_recovery' || reason === 'full_recovery';
+    const offered: RecoveryChallengeChannel[] = [mirror, ...(takesRecoveryCode ? [{ channel: 'recoveryCode' as const }] : [])];
+
+    let actor: TargetActor | undefined;
+    let onFile: RecoveryEligibleChannel[] = [];
+    let denied = false;
+    if (resolved) {
+      onFile = await this.eligibleChannelsFor(resolved, reason, { kind, value: recipient });
+      mirror.factorId = onFile.find(c => c.channel === kind)?.methodId;
+      const result = await this.checkPolicy(resolved, reason, onFile);
+      denied = isPolicyResultDenied(result);
+      if (isPolicyResultDenied(result)) await this.auditDenied(resolved, reason, result.reason);
+      if (!denied && mirror.factorId !== undefined) actor = resolved;
+    }
+
+    // A refusal may only depend on what is refused to everyone.
+    const anonymous = await this.checkPolicy(undefined, reason, []);
+    if (isPolicyResultDenied(anonymous)) {
+      if (!denied) await this.auditDenied(resolved, reason, anonymous.reason);
+      throw httpError(403)
+        .withDetails({ reason: anonymous.reason })
+        .withInternalDetails(anonymous.details ?? {});
+    }
+
+    return { actor, eligibleChannels: await this.acceptedChannels(actor, reason, actor ? onFile : offered.map(publicChannel), offered) };
+  }
+
   /**
    * Begin a recovery flow.
    *
-   * Always returns a challenge when the policy allows — including the case
-   * where the supplied identifier doesn't match any actor — so callers cannot
-   * use the response to enumerate accounts. The returned `eligibleChannels`
-   * will be empty in that case.
+   * Started from an `identifier`, the response has the same shape whether or not it
+   * belongs to an account, so a caller cannot use it to enumerate accounts: one channel
+   * that mirrors the identifier, under an opaque `methodId`, plus `recoveryCode` for the
+   * reasons that take one, less what the policy refuses. For an identifier that cannot
+   * recover an account the challenge is a decoy, and the later steps answer it as they
+   * answer a wrong code.
    *
-   * @throws HTTP 403 when the `'auth.recovery.allowed'` policy denies.
+   * Started from an `actorId` alone, it returns every channel on file, so use that only
+   * for a caller already known to be the actor.
+   *
+   * @throws HTTP 403 when the `'auth.recovery.allowed'` policy denies. With an `identifier`,
+   *   only when it also denies the reason without an actor.
    */
   async initiateRecovery<K extends string = string>(input: InitiateRecoveryInput<K>): Promise<InitiateRecoveryResult> {
-    const actor = await this.resolveActor(input);
-
-    let eligibleChannels = actor ? await this.eligibleChannelsFor(actor, input.reason) : [];
-
-    await this.assertAllowed(actor, input.reason, eligibleChannels);
-
-    // Offer only what the policy will accept, so a client does not send a code that cannot be used.
-    if (actor) {
-      const accepted: RecoveryEligibleChannel[] = [];
-      for (const candidate of eligibleChannels) {
-        const result = await this.checkPolicy(actor, input.reason, eligibleChannels, candidate.channel);
-        if (!isPolicyResultDenied(result)) accepted.push(candidate);
-      }
-      eligibleChannels = accepted;
-    }
+    const resolved = await this.resolveActor(input);
+    const { actor, eligibleChannels } = input.identifier
+      ? await this.offerToIdentifier(input.identifier, input.reason, resolved)
+      : await this.offerToActor(resolved, input.reason);
 
     const challenge = await this.challengeService.issue({
       actor,
       reason: input.reason,
       eligibleChannels,
+      ...(input.identifier ? { channelChallengeAlias: crypto.randomBytes(32).toString('base64url') } : {}),
     });
 
     // `actorResolved: false` is a probe: the package still issues a challenge for
@@ -269,18 +359,19 @@ export class RecoveryOrchestrator {
       type: 'recovery.initiated',
       category: 'recovery',
       outcome: 'success',
-      ...(actor === undefined ? {} : { actorId: actor.actorId }),
+      ...(resolved === undefined ? {} : { actorId: resolved.actorId }),
       data: {
         challengeId: challenge.challengeId,
         reason: input.reason,
-        eligibleChannelCount: eligibleChannels.length,
-        actorResolved: actor !== undefined,
+        // Of the account, not of the response: a decoy has none that work.
+        eligibleChannelCount: actor === undefined ? 0 : eligibleChannels.length,
+        actorResolved: resolved !== undefined,
       },
     });
 
     return {
       challengeId: challenge.challengeId,
-      eligibleChannels,
+      eligibleChannels: eligibleChannels.map(publicChannel),
       expiresAt: challenge.expiresAt,
     };
   }
@@ -294,6 +385,11 @@ export class RecoveryOrchestrator {
    * sub-challenge is issued — the code itself is the proof — and the response
    * simply confirms the challenge is open.
    *
+   * For a decoy (see {@link initiateRecovery}) the response looks the same, with
+   * `alreadyIssued: true` and `decoy: true` so that nothing is delivered. When the flow
+   * was started from an identifier, `challengeId` is an opaque stand-in and `expiresAt`
+   * is that of the recovery challenge, for known and unknown identifiers alike.
+   *
    * @throws HTTP 404 when the recovery challenge has expired or does not exist.
    * @throws HTTP 400 when the selected channel is not on the eligible list.
    */
@@ -302,7 +398,8 @@ export class RecoveryOrchestrator {
     if (!challenge) {
       throw httpError(404).withDetails({ challengeId: 'not found' });
     }
-    if (!challenge.actor) {
+    const { actor, channelChallengeAlias: alias } = challenge;
+    if (!actor && !alias) {
       throw httpError(400).withDetails({ challengeId: 'no actor resolved for this challenge' });
     }
 
@@ -312,13 +409,18 @@ export class RecoveryOrchestrator {
       return c.methodId === request.methodId;
     });
     if (!eligible) {
-      await this.auditRejected(challengeId, 'factor_not_eligible', challenge.actor.actorId, request.channel);
+      await this.auditRejected(challengeId, actor ? 'factor_not_eligible' : 'no_actor', actor?.actorId, request.channel);
       throw httpError(400).withDetails({ channel: 'not eligible for this challenge' });
     }
 
-    await this.assertAllowed(challenge.actor, challenge.reason, challenge.eligibleChannels, request.channel);
+    await this.assertAllowed(actor, challenge.reason, challenge.eligibleChannels.map(factorChannel), request.channel);
 
-    const { actorId } = challenge.actor;
+    if (!actor) {
+      return await this.issueDecoy(challenge, request, eligible.recipient ?? '');
+    }
+
+    const { actorId } = actor;
+    const factorId = eligible.factorId ?? eligible.methodId ?? '';
 
     // Recorded before dispatch, and never carrying the code the response holds.
     await this.audit.record({
@@ -326,18 +428,18 @@ export class RecoveryOrchestrator {
       category: 'recovery',
       outcome: 'success',
       actorId,
-      data: { challengeId, channel: request.channel, ...('methodId' in request && request.methodId ? { methodId: request.methodId } : {}) },
+      data: { challengeId, channel: request.channel, ...(factorId ? { methodId: factorId } : {}) },
     });
 
     switch (request.channel) {
       case 'email': {
         const issueMethod = request.issueMethod ?? 'code';
-        const result = await this.emailFactorService.issueEmailChallenge(actorId, request.methodId, issueMethod);
+        const result = await this.emailFactorService.issueEmailChallenge(actorId, factorId, issueMethod);
         await this.challengeService.attachChannelSelection(challengeId, { selectedChannel: 'email', channelChallengeId: result.challengeId });
         return {
           channel: 'email',
-          challengeId: result.challengeId,
-          expiresAt: result.expiresAt,
+          challengeId: alias ?? result.challengeId,
+          expiresAt: alias ? challenge.expiresAt : result.expiresAt,
           alreadyIssued: result.alreadyIssued,
           issueMethod,
           emailAddress: result.email,
@@ -345,12 +447,12 @@ export class RecoveryOrchestrator {
         };
       }
       case 'phone': {
-        const result = await this.phoneFactorService.issuePhoneChallenge(actorId, request.methodId);
+        const result = await this.phoneFactorService.issuePhoneChallenge(actorId, factorId);
         await this.challengeService.attachChannelSelection(challengeId, { selectedChannel: 'phone', channelChallengeId: result.challengeId });
         return {
           channel: 'phone',
-          challengeId: result.challengeId,
-          expiresAt: result.expiresAt,
+          challengeId: alias ?? result.challengeId,
+          expiresAt: alias ? challenge.expiresAt : result.expiresAt,
           alreadyIssued: result.alreadyIssued,
           phoneNumber: result.phone,
           code: result.code,
@@ -361,6 +463,27 @@ export class RecoveryOrchestrator {
         return { channel: 'recoveryCode', expiresAt: challenge.expiresAt };
       }
     }
+  }
+
+  /** Answer a channel request on a decoy as a real one is answered, with nothing to deliver. */
+  private async issueDecoy(
+    challenge: RecoveryChallengePayload,
+    request: RecoveryChannelChallengeRequest,
+    recipient: string,
+  ): Promise<RecoveryChannelChallengeResponse> {
+    const { challengeId, expiresAt } = challenge;
+    const alias = challenge.channelChallengeAlias ?? '';
+    await this.auditRejected(challengeId, 'no_actor', undefined, request.channel);
+    await this.challengeService.attachChannelSelection(challengeId, {
+      selectedChannel: request.channel,
+      ...(request.channel === 'recoveryCode' ? {} : { channelChallengeId: alias }),
+    });
+
+    if (request.channel === 'recoveryCode') return { channel: 'recoveryCode', expiresAt };
+    const answer = { challengeId: alias, expiresAt, alreadyIssued: true, code: crypto.randomBytes(32).toString('base64url'), decoy: true as const };
+    return request.channel === 'email'
+      ? { channel: 'email', ...answer, issueMethod: request.issueMethod ?? 'code', emailAddress: recipient }
+      : { channel: 'phone', ...answer, phoneNumber: recipient };
   }
 
   /**
@@ -374,13 +497,17 @@ export class RecoveryOrchestrator {
    * Both are required so a sub-challenge issued against another account cannot be
    * redeemed here.
    *
+   * When the flow was started from an identifier, every refused proof is the same 400,
+   * whichever way it failed and whether or not the account exists. The factor service's own
+   * answer (a 401, a 404, a 429 after too many attempts) is kept as the error's `cause`.
+   *
    * @throws HTTP 403 when the `'auth.recovery.allowed'` policy denies the proof's channel for this reason.
    * @throws HTTP 404 when the recovery challenge has expired, does not exist, or was redeemed by a concurrent call, or when an
    *   email proof carries an `issueMethod` the underlying channel challenge was not issued under.
    * @throws HTTP 400 when the proof's channel doesn't match the selected channel, when the
    *   proof's `channelChallengeId` is not the one this challenge issued, or when the verified
    *   factor is not on the challenge's eligible list.
-   * @throws Whatever the per-factor `verify*` call throws when the proof is invalid.
+   * @throws Whatever the per-factor `verify*` call throws when the proof is invalid, for a flow started from an `actorId`.
    */
   async verifyChannel<K extends string = string>(challengeId: string, proof: RecoveryProof): Promise<VerifyChannelResult> {
     const challenge = await this.challengeService.peek(challengeId);
@@ -388,12 +515,17 @@ export class RecoveryOrchestrator {
       await this.auditRejected(challengeId, 'challenge_not_found', undefined, proof.channel);
       throw httpError(404).withDetails({ challengeId: 'not found' });
     }
-    if (!challenge.actor) {
+    const { actor, channelChallengeAlias: alias } = challenge;
+    if (!actor && !alias) {
       await this.auditRejected(challengeId, 'no_actor', undefined, proof.channel);
       throw httpError(400).withDetails({ challengeId: 'no actor resolved for this challenge' });
     }
+    // A decoy goes through the same checks, but only its being one is worth recording.
+    const reject = (reason: RecoveryRejectionReason, channel: RecoveryChannel = proof.channel) =>
+      this.auditRejected(challengeId, actor ? reason : 'no_actor', actor?.actorId, channel);
+
     if (challenge.selectedChannel && challenge.selectedChannel !== proof.channel) {
-      await this.auditRejected(challengeId, 'channel_mismatch', challenge.actor.actorId, proof.channel);
+      await reject('channel_mismatch');
       throw httpError(400).withDetails({ channel: 'does not match the selected channel' });
     }
 
@@ -403,42 +535,58 @@ export class RecoveryOrchestrator {
     // actor, minting that actor's recovery session.
     if (proof.channel !== 'recoveryCode') {
       if (!challenge.channelChallengeId) {
-        await this.auditRejected(challengeId, 'sub_challenge_mismatch', challenge.actor.actorId, proof.channel);
+        await reject('sub_challenge_mismatch');
         throw httpError(400).withDetails({ channelChallengeId: 'no channel challenge has been issued for this recovery challenge' });
       }
-      if (proof.channelChallengeId !== challenge.channelChallengeId) {
+      if (proof.channelChallengeId !== (alias ?? challenge.channelChallengeId)) {
         // A proof issued against one account presented on another's challenge.
         // No legitimate client does this: alert on it.
-        await this.auditRejected(challengeId, 'sub_challenge_mismatch', challenge.actor.actorId, proof.channel);
+        await reject('sub_challenge_mismatch');
         throw httpError(400).withDetails({ channelChallengeId: 'does not match the issued channel challenge' });
       }
     }
 
     // Before the proof is checked, so a refused channel does not spend a code.
-    await this.assertAllowed(challenge.actor, challenge.reason, challenge.eligibleChannels, proof.channel);
+    await this.assertAllowed(actor, challenge.reason, challenge.eligibleChannels.map(factorChannel), proof.channel);
 
-    const verifiedVia: { channel: RecoveryChannel; methodId?: string } = await this.verifyProof(challenge.actor.actorId, proof);
+    if (!actor) {
+      await reject('no_actor');
+      throw proofRefused();
+    }
+
+    let verifiedVia: { channel: RecoveryChannel; methodId?: string };
+    try {
+      // The alias was checked above; the factor service knows the sub-challenge by its own id.
+      verifiedVia = await this.verifyProof(
+        actor.actorId,
+        proof.channel === 'recoveryCode' ? proof : { ...proof, channelChallengeId: challenge.channelChallengeId ?? '' },
+      );
+    } catch (error) {
+      // An outage is not a verdict on the proof, so it stays what it is.
+      if (alias && IsHttpError(error) && error.statusCode < 500) throw proofRefused().withCause(error);
+      throw error;
+    }
 
     // Defence in depth, mirroring `MfaOrchestrator.completeMfa`: the factor the proof
     // resolved to has to be one this challenge listed as eligible for its own actor.
     const matchesEligible = challenge.eligibleChannels.some(
-      c => c.channel === verifiedVia.channel && (c.channel === 'recoveryCode' || c.methodId === verifiedVia.methodId),
+      c => c.channel === verifiedVia.channel && (c.channel === 'recoveryCode' || (c.factorId ?? c.methodId) === verifiedVia.methodId),
     );
     if (!matchesEligible) {
-      await this.auditRejected(challengeId, 'factor_not_eligible', challenge.actor.actorId, verifiedVia.channel);
+      await reject('factor_not_eligible', verifiedVia.channel);
       throw httpError(400).withDetails({ channel: 'not eligible for this challenge' });
     }
 
     // The redeem is the arbiter: of two concurrent valid proofs, only one mints a session.
     if (!(await this.challengeService.redeem(challengeId))) {
-      await this.auditRejected(challengeId, 'challenge_not_found', challenge.actor.actorId, verifiedVia.channel);
+      await reject('challenge_not_found', verifiedVia.channel);
       throw httpError(404).withDetails({ challengeId: 'not found' });
     }
 
     const grantedActions = grantedActionsByReason[challenge.reason];
 
     const session = await this.sessionService.issue({
-      actor: challenge.actor as TargetActor<K>,
+      actor: actor as TargetActor<K>,
       reason: challenge.reason,
       verifiedVia,
       grantedActions,
@@ -450,7 +598,7 @@ export class RecoveryOrchestrator {
       type: 'recovery.channel.verified',
       category: 'privilege',
       outcome: 'success',
-      actorId: challenge.actor.actorId,
+      actorId: actor.actorId,
       data: {
         challengeId,
         channel: verifiedVia.channel,

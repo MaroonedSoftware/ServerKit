@@ -10,7 +10,10 @@ import { RecoveryChannel, RecoveryEligibleChannel, RecoveryReason } from '../rec
  * scenario, channel, or actor flags.
  */
 export interface RecoveryAllowedPolicyContext<K extends string = string> {
-  /** Resolved actor when known; `undefined` for an unrecognised identifier (the policy may still allow an anonymous challenge to avoid user enumeration). */
+  /**
+   * Resolved actor when known; `undefined` for an unrecognised identifier. When recovery starts from an identifier the policy is asked
+   * without an actor as well: only that answer reaches the caller, so deny here to switch a reason off for everyone.
+   */
   actor?: TargetActor<K>;
   /** Why the actor is recovering. */
   reason: RecoveryReason;
@@ -25,9 +28,9 @@ export interface RecoveryAllowedPolicyContext<K extends string = string> {
 /**
  * Default rule for deciding whether recovery is allowed.
  *
- * - Always allows the initial `initiateRecovery` lookup to proceed so the
- *   orchestrator can return an empty-channels challenge for unknown identifiers
- *   (defends against user enumeration).
+ * - Without an actor, allows, so the orchestrator can answer an unknown identifier
+ *   as it does a known one. The rule on `channel` below applies all the same, so
+ *   that both are offered the same channels.
  * - For known actors:
  *   - `password_reset` and `unlock` allow when at least one eligible channel
  *     exists.
@@ -46,21 +49,20 @@ export interface RecoveryAllowedPolicyContext<K extends string = string> {
 @Injectable()
 export class RecoveryAllowedPolicy extends Policy<RecoveryAllowedPolicyContext> {
   async evaluate(context: RecoveryAllowedPolicyContext, _envelope: PolicyEnvelope): Promise<PolicyResult> {
-    // Unknown actor: allow the orchestrator to surface an empty-channels challenge
-    // without revealing whether the identifier exists.
+    const channels = context.eligibleChannels ?? [];
+    const needsRecoveryCode = (context.reason === 'mfa_recovery' || context.reason === 'full_recovery') && !context.recoveryAdminApproved;
+
+    // Before the actor is looked at: a difference in the channels offered would reveal whether there is one.
+    if (needsRecoveryCode && context.channel !== undefined && context.channel !== 'recoveryCode') {
+      return this.deny(`${context.reason}_requires_recovery_code`);
+    }
+
     if (!context.actor) {
       return this.allow();
     }
 
-    const channels = context.eligibleChannels ?? [];
-
-    if ((context.reason === 'mfa_recovery' || context.reason === 'full_recovery') && !context.recoveryAdminApproved) {
-      if (!channels.some(c => c.channel === 'recoveryCode')) {
-        return this.deny(`${context.reason}_not_authorised`);
-      }
-      if (context.channel !== undefined && context.channel !== 'recoveryCode') {
-        return this.deny(`${context.reason}_requires_recovery_code`);
-      }
+    if (needsRecoveryCode && !channels.some(c => c.channel === 'recoveryCode')) {
+      return this.deny(`${context.reason}_not_authorised`);
     }
 
     // An approved full recovery may rest on the identity proof alone.

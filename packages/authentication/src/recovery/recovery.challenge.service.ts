@@ -3,7 +3,7 @@ import { Injectable } from 'injectkit';
 import { DateTime, Duration } from 'luxon';
 import { CacheProvider } from '@maroonedsoftware/cache';
 import { TargetActor } from '../mfa/types.js';
-import { RecoveryChallengePayload, RecoveryChannel, RecoveryEligibleChannel, RecoveryReason } from './types.js';
+import { RecoveryChallengeChannel, RecoveryChallengePayload, RecoveryChannel, RecoveryReason } from './types.js';
 
 /**
  * Configuration options for {@link RecoveryChallengeService}.
@@ -20,7 +20,8 @@ interface RecoveryChallengePayloadShape {
   challengeId: string;
   actor?: TargetActor;
   reason: RecoveryReason;
-  eligibleChannels: RecoveryEligibleChannel[];
+  eligibleChannels: RecoveryChallengeChannel[];
+  channelChallengeAlias?: string;
   selectedChannel?: RecoveryChannel;
   channelChallengeId?: string;
   issuedAt: number;
@@ -54,6 +55,7 @@ export class RecoveryChallengeService {
       actor: payload.actor,
       reason: payload.reason,
       eligibleChannels: payload.eligibleChannels,
+      channelChallengeAlias: payload.channelChallengeAlias,
       selectedChannel: payload.selectedChannel,
       channelChallengeId: payload.channelChallengeId,
       issuedAt: payload.issuedAt.toUnixInteger(),
@@ -69,6 +71,7 @@ export class RecoveryChallengeService {
       actor: shape.actor,
       reason: shape.reason,
       eligibleChannels: shape.eligibleChannels,
+      channelChallengeAlias: shape.channelChallengeAlias,
       selectedChannel: shape.selectedChannel,
       channelChallengeId: shape.channelChallengeId,
       issuedAt: DateTime.fromSeconds(shape.issuedAt),
@@ -81,7 +84,9 @@ export class RecoveryChallengeService {
    *
    * @returns The issued payload, including the generated `challengeId`.
    */
-  async issue(input: Pick<RecoveryChallengePayload, 'actor' | 'reason' | 'eligibleChannels'>): Promise<RecoveryChallengePayload> {
+  async issue(
+    input: Pick<RecoveryChallengePayload, 'actor' | 'reason' | 'eligibleChannels' | 'channelChallengeAlias'>,
+  ): Promise<RecoveryChallengePayload> {
     const challengeId = crypto.randomBytes(32).toString('base64url');
     const issuedAt = DateTime.utc();
     const expiresAt = issuedAt.plus(this.options.ttl);
@@ -91,6 +96,7 @@ export class RecoveryChallengeService {
       actor: input.actor,
       reason: input.reason,
       eligibleChannels: input.eligibleChannels,
+      channelChallengeAlias: input.channelChallengeAlias,
       issuedAt,
       expiresAt,
     };

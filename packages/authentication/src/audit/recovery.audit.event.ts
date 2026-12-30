@@ -52,7 +52,7 @@ export type RecoveryAuditEvent =
 export type RecoveryRejectionReason =
   /** The recovery challenge expired, was redeemed, or never existed. */
   | 'challenge_not_found'
-  /** The challenge never resolved to an actor, so there is nothing to recover. */
+  /** The challenge has no actor to recover: a decoy, for an identifier that matched no recoverable account. The caller is not told. */
   | 'no_actor'
   /** The proof's channel was not the one the challenge selected. */
   | 'channel_mismatch'
