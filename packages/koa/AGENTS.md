@@ -152,11 +152,6 @@ and `RateLimiter` token are `servercore`'s and are re-exported here by name.
 | `ServerFeedContext`         | interface | `extends SseContext`                                                             | — Re-exported from `servercore/serverfeed`.                                           |
 | `serverFeedFilterFromQuery` | function  | `(query: Record<string, unknown>) => ServerFeedFilter`                           | — Re-exported from `servercore/serverfeed`.                                           |
 
-**Not exported:** `fakeSecurityMiddleware` (`src/middleware/server/fake.security.middleware.ts`) is
-absent from the barrel despite having tests. It injects a fixed `Authorization` header and logs a
-warning. Treat it as internal, and do not add it to the barrel — the export boundary is what stops
-it reaching production.
-
 ## Canonical usage
 
 ```typescript
@@ -290,7 +285,7 @@ src/
   send.json.ts                 sendJson
   middleware/
     server/                    error, serverkit.context, cors, rate.limiter, authentication,
-                               serverkit.default.middlewares, fake.security (NOT exported)
+                               serverkit.default.middlewares
     router/                    body.parser, require.policy, require.signature
   serverfeed.ts                Subpath entry for ./serverfeed
   serverfeed/server.feed.stream.ts  serverFeedRouter, handleServerFeed, filter-from-query
@@ -311,7 +306,6 @@ Invariants a change must not break:
 - `errorMiddleware`'s three-way rendering split (`HttpError` / `ServerkitError` / `Error`) is a
   data-exposure boundary shared with `@maroonedsoftware/policies`' `assert`. Changing which payload
   reaches the client is a security change.
-- `fakeSecurityMiddleware` must stay out of the barrel.
 - The SSE stream must keep owning the socket and swallowing disconnect teardown; handing Koa a
   stream body reintroduces `ERR_STREAM_PREMATURE_CLOSE` on every client disconnect.
 - Signature comparison must stay constant-time (`timingSafeEqual`), and the secret must never reach
