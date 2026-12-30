@@ -84,7 +84,8 @@
     "build": "tsup",
     "build:ci": "eslint --max-warnings=0 && pnpm run build",
     "dev": "tsup --watch",
-    "lint": "eslint --fix",
+    "lint": "eslint --max-warnings=0",
+    "lint:fix": "eslint --fix",
     "format": "prettier --write .",
     "test": "vitest run",
     "test:ci": "vitest run --coverage"

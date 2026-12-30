@@ -292,8 +292,10 @@ and it will fail at runtime rather than at compile time.
 pnpm build        # turbo run build, dependency-aware
 pnpm test         # vitest run, every package through the root vitest.config.ts
 pnpm test:turbo   # turbo run test, per package, building dependencies first
-pnpm lint         # turbo run lint
-pnpm format       # turbo run format
+pnpm lint         # turbo run lint, reports only and fails on any warning
+pnpm lint:fix     # turbo run lint:fix, eslint --fix per package
+pnpm format       # prettier --write over the whole repo
+pnpm format:check # prettier --check, as CI runs it
 pnpm deps:check   # fail on a declared dependency nothing imports, or an import nothing declares
 pnpm changeset    # add a changeset file
 ```

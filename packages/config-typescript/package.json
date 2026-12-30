@@ -1,9 +1,9 @@
 {
-    "name": "@repo/config-typescript",
-    "version": "0.1.0",
-    "private": true,
-    "license": "MIT",
-    "engines": {
-        "node": ">=22"
-    }
+  "name": "@repo/config-typescript",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  }
 }
